@@ -1,0 +1,99 @@
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import structlog
+
+from app.core.config import settings
+from app.models.finding import Finding, FindingEngine, FindingSeverity
+
+log = structlog.get_logger()
+
+_SEVERITY_MAP: dict[str, FindingSeverity] = {
+    "ERROR": FindingSeverity.high,
+    "WARNING": FindingSeverity.medium,
+    "INFO": FindingSeverity.info,
+    "CRITICAL": FindingSeverity.critical,
+    "HIGH": FindingSeverity.high,
+    "MEDIUM": FindingSeverity.medium,
+    "LOW": FindingSeverity.low,
+}
+
+
+def run_semgrep(repo_path: str | Path) -> list[dict[str, Any]]:
+    """RF-SAST-01: invoke Semgrep CLI and return raw finding dicts."""
+    repo_path = Path(repo_path)
+
+    cmd = [
+        "semgrep",
+        "--config", settings.semgrep_rules,
+        "--json",
+        "--quiet",
+        "--no-git-ignore",
+        str(repo_path),
+    ]
+
+    log.info("semgrep.start", path=str(repo_path), rules=settings.semgrep_rules)
+
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=settings.semgrep_timeout_seconds,
+    )
+
+    # semgrep exits 0 (no findings) or 1 (findings found) on success; anything else is an error
+    if result.returncode not in (0, 1):
+        log.error("semgrep.error", returncode=result.returncode, stderr=result.stderr[:500])
+        raise RuntimeError(f"Semgrep exited {result.returncode}: {result.stderr[:200]}")
+
+    data = json.loads(result.stdout)
+    findings = data.get("results", [])
+    log.info("semgrep.done", finding_count=len(findings))
+    return findings
+
+
+def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> Finding:
+    """Map a raw Semgrep result dict to a Finding ORM instance."""
+    extra = raw.get("extra", {})
+    meta = extra.get("metadata", {})
+
+    return Finding(
+        scan_run_id=scan_run_id,
+        repository_id=repository_id,
+        engine=FindingEngine.semgrep,
+        rule_id=raw.get("check_id", ""),
+        cwe_id=_extract_cwe_id(meta),
+        cwe_name=_extract_cwe_name(meta),
+        severity=_normalize_severity(extra.get("severity", "INFO")),
+        message=extra.get("message", ""),
+        file_path=raw.get("path", ""),
+        start_line=raw.get("start", {}).get("line", 0),
+        end_line=raw.get("end", {}).get("line", 0),
+        language=extra.get("language") or extra.get("lang"),
+        raw_output=raw,
+    )
+
+
+def _extract_cwe_id(metadata: dict[str, Any]) -> str | None:
+    cwe = metadata.get("cwe")
+    if not cwe:
+        return None
+    entry = cwe[0] if isinstance(cwe, list) else cwe
+    m = re.match(r"(CWE-\d+)", str(entry))
+    return m.group(1) if m else str(entry)
+
+
+def _extract_cwe_name(metadata: dict[str, Any]) -> str | None:
+    cwe = metadata.get("cwe")
+    if not cwe:
+        return None
+    entry = cwe[0] if isinstance(cwe, list) else cwe
+    m = re.match(r"CWE-\d+:\s*(.*)", str(entry))
+    return m.group(1).strip() if m else None
+
+
+def _normalize_severity(semgrep_severity: str) -> FindingSeverity:
+    return _SEVERITY_MAP.get(semgrep_severity.upper(), FindingSeverity.info)

@@ -1,0 +1,113 @@
+"""GitLab webhook receiver (RF-WHK-01, RF-WHK-02).
+
+Analysis is NEVER done inside the request — the handler enqueues a Celery task
+and returns 202 immediately. The token is verified with constant-time compare.
+"""
+
+import secrets
+
+import structlog
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.telemetry import log_event
+from app.models.repository import Repository
+from app.worker.tasks import scan_repository_task
+
+log = structlog.get_logger()
+router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"])
+
+
+@router.post("/gitlab", status_code=status.HTTP_202_ACCEPTED)
+async def gitlab_webhook(
+    request: Request,
+    x_gitlab_token: str | None = Header(default=None, alias="X-Gitlab-Token"),
+    x_gitlab_event: str | None = Header(default=None, alias="X-Gitlab-Event"),
+    db: Session = Depends(get_db),
+):
+    payload = await request.json()
+    project = payload.get("project") or {}
+    gitlab_project_id = project.get("id")
+    if not gitlab_project_id:
+        raise HTTPException(status_code=400, detail="Missing project.id in payload")
+
+    repo = db.query(Repository).filter_by(gitlab_project_id=gitlab_project_id).first()
+    if not repo:
+        log.warning("webhook.unknown_project", gitlab_project_id=gitlab_project_id)
+        raise HTTPException(status_code=404, detail="Repository not registered")
+
+    if not _verify_token(repo.webhook_secret, x_gitlab_token):
+        log_event(db, "repository", repo.id, "webhook_rejected", {
+            "reason": "invalid_token", "gitlab_event": x_gitlab_event,
+        })
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid webhook token")
+
+    gl_event = (x_gitlab_event or payload.get("object_kind") or "").lower()
+    log.info("webhook.received", gitlab_event=gl_event, repository_id=repo.id)
+
+    if gl_event in ("merge request hook", "merge_request"):
+        task_id = _handle_merge_request(repo, project, payload)
+    elif gl_event in ("push hook", "push"):
+        task_id = _handle_push(repo, project, payload)
+    else:
+        log.info("webhook.ignored", gitlab_event=gl_event)
+        return {"status": "ignored", "event": gl_event}
+
+    log_event(db, "repository", repo.id, "webhook_accepted", {
+        "event": gl_event, "task_id": task_id,
+    })
+    db.commit()
+    return {"status": "queued", "task_id": task_id}
+
+
+def _verify_token(expected: str | None, received: str | None) -> bool:
+    if not expected or not received:
+        return False
+    return secrets.compare_digest(expected, received)
+
+
+def _handle_merge_request(repo: Repository, project: dict, payload: dict) -> str:
+    attrs = payload.get("object_attributes") or {}
+    action = attrs.get("action")
+    if action not in ("open", "reopen", "update"):
+        log.info("webhook.mr_action_ignored", action=action)
+        return ""
+
+    last_commit = attrs.get("last_commit") or {}
+    commit_sha = last_commit.get("id")
+    source_branch = attrs.get("source_branch")
+    mr_iid = attrs.get("iid")
+    if not (commit_sha and source_branch and mr_iid):
+        raise HTTPException(status_code=400, detail="Incomplete merge_request payload")
+
+    task = scan_repository_task.delay(
+        repository_id=repo.id,
+        repo_url=repo.url,
+        commit_sha=commit_sha,
+        branch=source_branch,
+        triggered_by="webhook_merge_request",
+        mr_context={
+            "gitlab_project_id": project.get("id"),
+            "merge_request_iid": mr_iid,
+        },
+    )
+    return task.id
+
+
+def _handle_push(repo: Repository, project: dict, payload: dict) -> str:
+    commit_sha = payload.get("after")
+    ref = payload.get("ref", "")
+    branch = ref.replace("refs/heads/", "") if ref.startswith("refs/heads/") else ref
+    if not commit_sha or commit_sha == "0" * 40:  # branch deletion
+        return ""
+
+    task = scan_repository_task.delay(
+        repository_id=repo.id,
+        repo_url=repo.url,
+        commit_sha=commit_sha,
+        branch=branch,
+        triggered_by="webhook_push",
+    )
+    return task.id

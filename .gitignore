@@ -1,0 +1,26 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.env
+*.db
+*.sqlite3
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+node_modules/
+frontend/dist/
+frontend/build/
+*.log
+.DS_Store
+Thumbs.db
+
+# Personal thesis notes — not for the public repo
+NOTES.md
+SESSION.md
+ROADME.md

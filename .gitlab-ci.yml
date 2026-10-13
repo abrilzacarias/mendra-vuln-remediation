@@ -1,0 +1,46 @@
+stages:
+  - lint
+  - test
+  - build
+
+variables:
+  POSTGRES_DB: mendra_test
+  POSTGRES_USER: mendra
+  POSTGRES_PASSWORD: mendra
+  DATABASE_URL: "postgresql://mendra:mendra@postgres/mendra_test"
+  REDIS_URL: "redis://redis:6379/0"
+
+lint:
+  stage: lint
+  image: python:3.11-slim
+  script:
+    - pip install ruff==0.8.0
+    - ruff check backend/app backend/tests
+    - ruff format --check backend/app backend/tests
+
+test:
+  stage: test
+  image: python:3.11-slim
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+    - name: redis:7-alpine
+      alias: redis
+  script:
+    - apt-get update -qq && apt-get install -y -qq git
+    - cd backend
+    - pip install -e ".[dev]"
+    - pytest tests/ -v --cov=app --cov-report=term-missing
+
+build:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - docker build -t mendra-backend:$CI_COMMIT_SHORT_SHA ./backend
+  only:
+    - main
+    - merge_requests
