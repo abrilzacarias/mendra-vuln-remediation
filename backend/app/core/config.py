@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     semgrep_rules: str = "p/owasp-top-ten"  # R8: scope to OWASP Top 10
     semgrep_timeout_seconds: int = 300
-    trivy_timeout_seconds: int = 300
+    trivy_timeout_seconds: int = 600
     gitleaks_timeout_seconds: int = 300
 
     log_level: str = "INFO"

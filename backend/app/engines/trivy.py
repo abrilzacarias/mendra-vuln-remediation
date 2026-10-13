@@ -30,6 +30,7 @@ def run_trivy(repo_path: str | Path) -> dict[str, Any]:
         "fs",
         "--format", "json",
         "--scanners", "vuln",
+        "--timeout", "15m",  # Trivy's own internal timeout; survives slow DB refreshes
         "--quiet",
         str(repo_path),
     ]

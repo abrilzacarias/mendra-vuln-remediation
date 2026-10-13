@@ -59,5 +59,28 @@ services:
     env_file:
       - .env
 
+  gitlab:
+    image: gitlab/gitlab-ce:latest
+    hostname: gitlab
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://gitlab'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2224
+        # Trim memory for dev — these settings are not for production.
+        puma['worker_processes'] = 2
+        sidekiq['max_concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+    ports:
+      - "8929:80"
+      - "2224:22"
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+    shm_size: 256m
+
 volumes:
   postgres_data:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:
