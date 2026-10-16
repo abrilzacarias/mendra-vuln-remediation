@@ -1,0 +1,227 @@
+"""Integration test for the orchestrator's remediation step (RF-LLM-01 wired in).
+
+Uses a real SQLite DB and the real GATE-01 / context extraction code, but mocks
+the LLM call to return canned responses — no Ollama needed.
+"""
+
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.models import Base
+from app.models.finding import Finding, FindingEngine, FindingSeverity
+from app.models.patch import Patch, PatchState
+from app.models.repository import Configuration, Repository
+from app.models.scan_run import ScanRun, ScanRunStatus
+from app.remediation.llm import Patch as PatchDTO
+from app.worker.tasks import _remediate_findings
+
+
+@pytest.fixture(scope="module")
+def engine():
+    e = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(e)
+    yield e
+    Base.metadata.drop_all(e)
+    e.dispose()
+
+
+@pytest.fixture
+def session_factory(engine):
+    return sessionmaker(bind=engine)
+
+
+@pytest.fixture
+def seeded(session_factory, tmp_path, engine):
+    """Create: repo, config, scan_run, 2 findings (one Python SAST, one Trivy SCA).
+    Writes the matching source files to tmp_path so context extraction works."""
+    # Clean tables before each test to avoid UNIQUE collisions on reused URL
+    with engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            conn.execute(table.delete())
+
+    s = session_factory()
+    repo = Repository(name="x", url="https://x.example/remed")
+    s.add(repo)
+    s.flush()
+    cfg = Configuration(
+        repository_id=repo.id, severity_threshold="LOW",
+        exclusion_paths=[], excluded_rules=[],
+    )
+    s.add(cfg)
+    sr = ScanRun(
+        repository_id=repo.id, commit_sha="a" * 40, branch="main",
+        status=ScanRunStatus.running,
+    )
+    s.add(sr)
+    s.flush()
+
+    # SAST finding
+    (tmp_path / "vuln.py").write_text(
+        "import os\n"
+        "\n"
+        "def vulnerable(user_input):\n"
+        "    os.system(user_input)\n"
+    )
+    sast = Finding(
+        scan_run_id=sr.id, repository_id=repo.id,
+        engine=FindingEngine.semgrep, rule_id="python.exec",
+        cwe_id="CWE-78", severity=FindingSeverity.high,
+        message="OS command injection",
+        file_path="vuln.py", start_line=4, end_line=4,
+        language="python", raw_output={},
+    )
+    s.add(sast)
+
+    # SCA finding
+    (tmp_path / "requirements.txt").write_text("Flask==0.12.2\n")
+    sca = Finding(
+        scan_run_id=sr.id, repository_id=repo.id,
+        engine=FindingEngine.trivy, rule_id="CVE-2018-1000656",
+        cwe_id="CWE-20", severity=FindingSeverity.high,
+        message="Flask DoS",
+        file_path="requirements.txt", start_line=1, end_line=1,
+        language="pip",
+        raw_output={
+            "PkgName": "Flask", "InstalledVersion": "0.12.2",
+            "FixedVersion": "0.12.3", "VulnerabilityID": "CVE-2018-1000656",
+        },
+    )
+    s.add(sca)
+    s.commit()
+
+    yield {"scan_run_id": sr.id, "repository_id": repo.id, "repo_path": str(tmp_path)}
+    s.close()
+
+
+# ── test ──────────────────────────────────────────────────────────────────────
+
+
+def _canned_patch(can_fix=True, cwe="CWE-78", confidence=0.8):
+    return PatchDTO(
+        can_fix=can_fix, cwe=cwe,
+        explanation="switched to parameterized call",
+        fixed_code="def vulnerable(user_input):\n    subprocess.run([user_input], shell=False)\n",
+        change_summary="use subprocess with shell=False",
+        confidence=confidence,
+        residual_risk="",
+    )
+
+
+def test_remediation_persists_patches_for_both_findings(seeded, session_factory):
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s
+                s.commit()
+            except Exception:
+                s.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+
+        counts = _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    assert counts == {"proposed": 2, "discarded": 0}
+
+    verify = session_factory()
+    patches = verify.query(Patch).all()
+    assert len(patches) == 2
+    # SAST patch (LLM) and SCA patch (bumper) have different confidences — verify both paths ran
+    confidences = sorted(p.confidence for p in patches)
+    assert confidences == [0.8, 0.95]  # 0.8 = canned LLM; 0.95 = sca_bumper
+    for p in patches:
+        assert p.state == PatchState.proposed
+        assert p.can_fix is True
+
+
+def test_remediation_marks_abstention_as_discarded(seeded, session_factory):
+    """LLM abstains on SAST; sca_bumper abstains on SCA because we strip FixedVersion."""
+    # Mutate the SCA finding: remove FixedVersion so the bumper abstains
+    sess = session_factory()
+    for f in sess.query(Finding).filter_by(engine=FindingEngine.trivy):
+        raw = dict(f.raw_output)
+        raw.pop("FixedVersion", None)
+        f.raw_output = raw
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s
+                s.commit()
+            except Exception:
+                s.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch(can_fix=False)
+
+        counts = _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    assert counts == {"proposed": 0, "discarded": 2}
+
+    verify = session_factory()
+    patches = verify.query(Patch).all()
+    assert all(p.state == PatchState.discarded for p in patches)
+    assert all(p.can_fix is False for p in patches)
+
+
+def test_remediation_discards_when_context_file_missing(seeded, session_factory):
+    """If the source file was deleted between scan and remediation, we discard with a log."""
+    missing_repo_path = "/tmp/nonexistent_mendra_test"
+    Path(missing_repo_path).mkdir(exist_ok=True)
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s
+                s.commit()
+            except Exception:
+                s.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+
+        counts = _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=missing_repo_path,
+        )
+
+    # Both findings had their files missing → discarded without calling LLM
+    assert counts["discarded"] >= 2
+    assert mock_llm.call_count == 0

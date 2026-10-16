@@ -80,8 +80,12 @@ def parse_finding(
     scan_run_id: str,
     repository_id: str,
     dependency_id: str,
+    repo_root: str | Path | None = None,
 ) -> Finding:
     cwe_id = _first_cwe(vuln.get("CweIDs") or [])
+    target = vuln.get("_target", "")
+    pkg_name = vuln.get("PkgName", "")
+    start_line, end_line = _locate_dep_in_manifest(repo_root, target, pkg_name)
     return Finding(
         scan_run_id=scan_run_id,
         repository_id=repository_id,
@@ -92,12 +96,32 @@ def parse_finding(
         cwe_name=None,
         severity=_SEVERITY_MAP.get(vuln.get("Severity", "").upper(), FindingSeverity.info),
         message=vuln.get("Title") or vuln.get("Description", "")[:500],
-        file_path=vuln.get("_target", ""),
-        start_line=0,
-        end_line=0,
+        file_path=target,
+        start_line=start_line,
+        end_line=end_line,
         language=vuln.get("_ecosystem"),
         raw_output=vuln,
     )
+
+
+def _locate_dep_in_manifest(
+    repo_root: str | Path | None, manifest_path: str, pkg_name: str
+) -> tuple[int, int]:
+    """Return (start_line, end_line) 1-indexed of the dependency declaration, or (0, 0)
+    if the manifest or package is not found."""
+    if not repo_root or not manifest_path or not pkg_name:
+        return 0, 0
+    full = Path(repo_root) / manifest_path
+    if not full.exists():
+        return 0, 0
+    try:
+        text = full.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return 0, 0
+    for i, line in enumerate(text.splitlines(), start=1):
+        if pkg_name.lower() in line.lower():
+            return i, i
+    return 0, 0
 
 
 def _first_cwe(cwe_list: list[str]) -> str | None:

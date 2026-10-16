@@ -62,7 +62,9 @@ class Finding(Base, TimestampMixin):
 
     scan_run: Mapped[ScanRun] = relationship(back_populates="findings")
     dependency: Mapped[Dependency | None] = relationship(back_populates="findings")
+    patches: Mapped[list[Patch]] = relationship(back_populates="finding")
 
 
 from app.models.dependency import Dependency  # noqa: E402
+from app.models.patch import Patch  # noqa: E402
 from app.models.scan_run import ScanRun  # noqa: E402

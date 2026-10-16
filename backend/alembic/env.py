@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, pool
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.models import Base  # noqa: E402 — must come after sys.path insert
-from app.models import dependency, event_log, finding, repository, scan_run  # noqa: F401, E402
+from app.models import dependency, event_log, finding, patch, repository, scan_run  # noqa: F401, E402
 
 config = context.config
 

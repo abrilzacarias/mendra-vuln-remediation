@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.telemetry import log_event
 from app.models.repository import Repository
+from app.models.scan_run import ScanRun
 from app.worker.tasks import scan_repository_task
 
 log = structlog.get_logger()
@@ -48,9 +49,9 @@ async def gitlab_webhook(
     log.info("webhook.received", gitlab_event=gl_event, repository_id=repo.id)
 
     if gl_event in ("merge request hook", "merge_request"):
-        task_id = _handle_merge_request(repo, project, payload)
+        task_id = _handle_merge_request(repo, project, payload, db)
     elif gl_event in ("push hook", "push"):
-        task_id = _handle_push(repo, project, payload)
+        task_id = _handle_push(repo, project, payload, db)
     else:
         log.info("webhook.ignored", gitlab_event=gl_event)
         return {"status": "ignored", "event": gl_event}
@@ -68,7 +69,7 @@ def _verify_token(expected: str | None, received: str | None) -> bool:
     return secrets.compare_digest(expected, received)
 
 
-def _handle_merge_request(repo: Repository, project: dict, payload: dict) -> str:
+def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Session) -> str:
     attrs = payload.get("object_attributes") or {}
     action = attrs.get("action")
     if action not in ("open", "reopen", "update"):
@@ -81,6 +82,18 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict) -> str
     mr_iid = attrs.get("iid")
     if not (commit_sha and source_branch and mr_iid):
         raise HTTPException(status_code=400, detail="Incomplete merge_request payload")
+
+    # Prevent feedback loop: never scan branches we created ourselves.
+    if source_branch.startswith("mendra/"):
+        log.info("webhook.self_authored_mr_ignored", source_branch=source_branch, mr_iid=mr_iid)
+        return ""
+
+    # Dedupe: GitLab fires an MR 'update' webhook for many non-content events
+    # (label change, assignee, close, etc.). Only scan when the commit sha is
+    # new to this repository.
+    if _already_scanned(db, repo.id, commit_sha):
+        log.info("webhook.commit_already_scanned", commit_sha=commit_sha, mr_iid=mr_iid)
+        return ""
 
     task = scan_repository_task.delay(
         repository_id=repo.id,
@@ -96,11 +109,19 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict) -> str
     return task.id
 
 
-def _handle_push(repo: Repository, project: dict, payload: dict) -> str:
+def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) -> str:
     commit_sha = payload.get("after")
     ref = payload.get("ref", "")
     branch = ref.replace("refs/heads/", "") if ref.startswith("refs/heads/") else ref
     if not commit_sha or commit_sha == "0" * 40:  # branch deletion
+        return ""
+
+    if branch.startswith("mendra/"):
+        log.info("webhook.self_authored_push_ignored", branch=branch)
+        return ""
+
+    if _already_scanned(db, repo.id, commit_sha):
+        log.info("webhook.commit_already_scanned", commit_sha=commit_sha, branch=branch)
         return ""
 
     task = scan_repository_task.delay(
@@ -111,3 +132,13 @@ def _handle_push(repo: Repository, project: dict, payload: dict) -> str:
         triggered_by="webhook_push",
     )
     return task.id
+
+
+def _already_scanned(db: Session, repository_id: str, commit_sha: str) -> bool:
+    """Return True if we have a scan_run row for this (repo, commit) already."""
+    existing = (
+        db.query(ScanRun)
+        .filter_by(repository_id=repository_id, commit_sha=commit_sha)
+        .first()
+    )
+    return existing is not None

@@ -1,0 +1,92 @@
+{
+  "CWE-78": {
+    "name": "OS Command Injection",
+    "definition": "The product constructs all or part of an OS command using externally-influenced input, but does not neutralize or incorrectly neutralizes special elements that could modify the intended command.",
+    "secure_pattern": "Pass command arguments as a list to subprocess with shell=False. Never use os.system or shell=True with user input. Validate against an allow-list when the command is parameterized.",
+    "canonical_fix_shape": "Replace os.system(cmd_str) with subprocess.run([cmd, arg1, arg2], shell=False, check=True). Replace shell=True with explicit argument list."
+  },
+  "CWE-79": {
+    "name": "Cross-site Scripting (XSS)",
+    "definition": "The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page served to other users.",
+    "secure_pattern": "Escape output based on context (HTML body, HTML attribute, JavaScript, URL, CSS). Use the framework's built-in escape helpers; do not build raw HTML with string concatenation of untrusted input.",
+    "canonical_fix_shape": "Replace raw string interpolation into HTML with the framework's escape function (html.escape in Python stdlib, DOMPurify in JS, {{var}} in Django/Jinja2 which escapes by default)."
+  },
+  "CWE-89": {
+    "name": "SQL Injection",
+    "definition": "The product constructs all or part of an SQL command using externally-influenced input, without neutralizing special elements that could modify the intended SQL command.",
+    "secure_pattern": "Use parameterized queries (bind variables) or an ORM. Never concatenate or format user input into the SQL string.",
+    "canonical_fix_shape": "Replace f\"SELECT ... WHERE x = '{user_input}'\" with a parameterized query: cursor.execute(\"SELECT ... WHERE x = ?\", (user_input,))."
+  },
+  "CWE-22": {
+    "name": "Path Traversal",
+    "definition": "The product uses external input to construct a pathname that should be within a restricted directory, but does not properly neutralize sequences such as ../ that resolve outside that directory.",
+    "secure_pattern": "Resolve the final path and verify it is still within the intended base directory. Use os.path.realpath + startswith check, or pathlib.Path(base).resolve() in (path.resolve().parents).",
+    "canonical_fix_shape": "After constructing the path, call Path(full).resolve() and compare against Path(base).resolve(); reject if the result escapes the base."
+  },
+  "CWE-798": {
+    "name": "Use of Hard-coded Credentials",
+    "definition": "The product contains hard-coded credentials, such as a password or cryptographic key, which it uses for its own inbound authentication, outbound communication to external components, or encryption of internal data.",
+    "secure_pattern": "Read secrets from environment variables or a configuration source at runtime. Never commit credential strings. If the secret was already in the repository history, mark it for rotation.",
+    "canonical_fix_shape": "Replace KEY = \"literal-value\" with KEY = os.environ[\"KEY\"] or a config loader call. Note in residual_risk that the exposed value in git history must be rotated."
+  },
+  "CWE-502": {
+    "name": "Deserialization of Untrusted Data",
+    "definition": "The product deserializes untrusted data without sufficiently verifying that the resulting data will be valid.",
+    "secure_pattern": "Prefer safe formats (JSON) for untrusted input. For YAML, use yaml.safe_load, never yaml.load. For pickle, never deserialize data from untrusted sources.",
+    "canonical_fix_shape": "Replace pickle.loads(untrusted) with json.loads. Replace yaml.load(stream) with yaml.safe_load(stream)."
+  },
+  "CWE-327": {
+    "name": "Use of a Broken or Risky Cryptographic Algorithm",
+    "definition": "The product uses a broken or risky cryptographic algorithm or protocol.",
+    "secure_pattern": "Use modern, vetted algorithms. For hashing passwords use bcrypt/argon2/scrypt. For general hashing use SHA-256+. Never use MD5 or SHA-1 for security purposes.",
+    "canonical_fix_shape": "Replace hashlib.md5(data) with hashlib.sha256(data). For password hashing switch to bcrypt or passlib."
+  },
+  "CWE-918": {
+    "name": "Server-Side Request Forgery (SSRF)",
+    "definition": "The web server receives a URL or similar request from an upstream component and retrieves the contents of this URL, but does not sufficiently ensure that the request is being sent to the expected destination.",
+    "secure_pattern": "Validate URLs against an allow-list of hosts/schemes. Reject private IP ranges and loopback addresses. Resolve the hostname once and pin to that address for the request.",
+    "canonical_fix_shape": "Before requests.get(user_url), parse the URL, check scheme in {http, https}, resolve the host, verify it is not in private ranges (10/8, 172.16/12, 192.168/16, 127/8, ::1)."
+  },
+  "CWE-287": {
+    "name": "Improper Authentication",
+    "definition": "When an actor claims to have a given identity, the product does not prove or insufficiently proves that the claim is correct.",
+    "secure_pattern": "Validate credentials against a stored hash using a constant-time compare. Use the framework's authentication primitives. Never compare password strings with ==.",
+    "canonical_fix_shape": "Replace stored_pw == input_pw with hmac.compare_digest(stored_hash, hash(input_pw)) or framework.check_password(stored_hash, input_pw)."
+  },
+  "CWE-862": {
+    "name": "Missing Authorization",
+    "definition": "The product does not perform an authorization check when an actor attempts to access a resource or perform an action.",
+    "secure_pattern": "Enforce authorization at the point of access. Every endpoint that touches a resource must verify that the current actor is allowed to touch that specific resource.",
+    "canonical_fix_shape": "Add a permission check at the start of the handler: if not current_user.can('read', resource): raise PermissionError. Prefer centralized decorators over scattered inline checks."
+  },
+  "CWE-200": {
+    "name": "Exposure of Sensitive Information",
+    "definition": "The product exposes sensitive information to an actor that is not explicitly authorized to have access to that information.",
+    "secure_pattern": "Return only the fields the caller is authorized to see. Strip or mask sensitive values in error responses, logs and telemetry.",
+    "canonical_fix_shape": "Replace returning the raw model with a serializer/schema that lists only the public fields. Mask secrets in logs with a redactor."
+  },
+  "CWE-532": {
+    "name": "Insertion of Sensitive Information into Log File",
+    "definition": "Information written to log files can be of a sensitive nature and give valuable guidance to an attacker.",
+    "secure_pattern": "Never log credentials, tokens, session IDs, personally identifiable information or payloads containing them. Use a structured logger with field-level redaction.",
+    "canonical_fix_shape": "Replace log.info(request.body) with explicit fields, redact known-sensitive keys before logging."
+  },
+  "CWE-20": {
+    "name": "Improper Input Validation",
+    "definition": "The product receives input or data, but it does not validate or incorrectly validates that the input has the properties required to process the data safely.",
+    "secure_pattern": "Validate at the system boundary against an explicit schema (type, length, allowed values). Reject invalid input early; do not try to sanitize unknown input.",
+    "canonical_fix_shape": "Define a Pydantic/dataclass schema for the input and parse through it. Replace manual isinstance / len / regex checks with the schema."
+  },
+  "CWE-611": {
+    "name": "Improper Restriction of XML External Entity Reference (XXE)",
+    "definition": "The product processes an XML document that can contain XML entities with URIs that resolve to documents outside of the intended sphere of control.",
+    "secure_pattern": "Disable external entity resolution in the XML parser. Prefer defusedxml over the stdlib xml modules for untrusted input.",
+    "canonical_fix_shape": "Replace xml.etree.ElementTree.parse with defusedxml.ElementTree.parse, or set resolve_entities=False on lxml parsers."
+  },
+  "CWE-352": {
+    "name": "Cross-Site Request Forgery (CSRF)",
+    "definition": "The web application does not, or can not, sufficiently verify whether a well-formed, valid, consistent request was intentionally provided by the user who submitted the request.",
+    "secure_pattern": "Use the framework's CSRF middleware with a per-session token. For API endpoints that must stay stateless, require a non-cookie credential (Authorization header + SameSite=Strict cookies).",
+    "canonical_fix_shape": "Enable the framework's CSRF middleware. For custom forms, include the csrf_token and verify it on the server before processing the request."
+  }
+}

@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     trivy_timeout_seconds: int = 600
     gitleaks_timeout_seconds: int = 300
 
+    # LLM / Ollama
+    llm_model: str = "qwen2.5-coder:7b-instruct"
+    llm_num_ctx: int = 8192
+    llm_timeout_seconds: int = 300
+
     log_level: str = "INFO"
 
 

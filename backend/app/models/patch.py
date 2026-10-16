@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from enum import Enum
+
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, Enum as SAEnum, Float, ForeignKey, JSON, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, TimestampMixin, new_uuid
+
+
+class PatchState(str, Enum):
+    """Patch lifecycle.
+
+    - proposed: LLM returned a can_fix=true patch, awaiting VAL-01 + GATE-02 (Inc 4).
+    - discarded: can_fix=false, LLM failure, context too large, or RF-GATE-01 rejected.
+    - validated: passed VAL-01 + GATE-02 (Inc 4).
+    - published: PR opened on the repository (Inc 4).
+    - rejected: validation failed (Inc 4).
+    """
+
+    proposed = "proposed"
+    discarded = "discarded"
+    validated = "validated"
+    published = "published"
+    rejected = "rejected"
+
+
+class Patch(Base, TimestampMixin):
+    """RF-LLM-01 output persisted. One Finding may have many Patches over time
+    (e.g. re-scan with a different model); the latest proposed is the canonical one."""
+
+    __tablename__ = "patches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"), nullable=False)
+
+    can_fix: Mapped[bool] = mapped_column(nullable=False)
+    cwe: Mapped[str] = mapped_column(String(50), default="")
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    fixed_code: Mapped[str] = mapped_column(Text, default="")
+    change_summary: Mapped[str] = mapped_column(String(500), default="")
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    residual_risk: Mapped[str] = mapped_column(Text, default="")
+
+    state: Mapped[PatchState] = mapped_column(
+        SAEnum(PatchState, native_enum=False), default=PatchState.proposed
+    )
+    llm_model: Mapped[str] = mapped_column(String(100), default="")
+
+    # Range of the original file that fixed_code replaces (0, 0 = whole file)
+    unit_start_line: Mapped[int] = mapped_column(default=0)
+    unit_end_line: Mapped[int] = mapped_column(default=0)
+
+    # VAL-01 results (null until validation runs; test fields null if no test is applicable)
+    val01_compiles: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    val01_tests_pass: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    val01_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # GATE-02 results
+    gate02_rule_cleared: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    gate02_diff_in_scope: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    gate02_out_of_scope_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+    # Publication tracking
+    published_mr_iid: Mapped[int | None] = mapped_column(nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    finding: Mapped[Finding] = relationship(back_populates="patches")
+
+
+from app.models.finding import Finding  # noqa: E402

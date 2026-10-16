@@ -134,6 +134,53 @@ def test_webhook_mr_enqueues_scan_with_mr_context(mock_task, client, registered_
 
 
 @patch("app.api.webhooks.scan_repository_task")
+def test_webhook_ignores_already_scanned_commit(mock_task, client, registered_repo, db):
+    from app.models.scan_run import ScanRun, ScanRunStatus
+    sr = ScanRun(
+        repository_id=registered_repo.id,
+        commit_sha="abc" + "0" * 37,
+        branch="main",
+        status=ScanRunStatus.completed,
+    )
+    db.add(sr)
+    db.commit()
+
+    resp = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
+        json={
+            "project": {"id": 42},
+            "object_kind": "push",
+            "after": "abc" + "0" * 37,
+            "ref": "refs/heads/main",
+        },
+    )
+    assert resp.status_code == 202
+    mock_task.delay.assert_not_called()
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_ignores_mendra_authored_mr(mock_task, client, registered_repo):
+    """Prevent feedback loop: MRs on branches we created ourselves must not re-trigger scans."""
+    resp = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"},
+        json={
+            "project": {"id": 42},
+            "object_kind": "merge_request",
+            "object_attributes": {
+                "action": "open",
+                "iid": 99,
+                "source_branch": "mendra/fix-abc12345",
+                "last_commit": {"id": "f" * 40},
+            },
+        },
+    )
+    assert resp.status_code == 202
+    mock_task.delay.assert_not_called()
+
+
+@patch("app.api.webhooks.scan_repository_task")
 def test_webhook_ignores_unsupported_event(mock_task, client, registered_repo):
     resp = client.post(
         "/api/v1/webhooks/gitlab",

@@ -2,19 +2,31 @@ import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import git
 import structlog
 
+from app.core.config import settings
 from app.core.database import get_session
 from app.core.telemetry import log_event
 from app.engines import gitleaks as gitleaks_engine
 from app.engines import semgrep as semgrep_engine
 from app.engines import trivy as trivy_engine
 from app.models.dependency import Dependency
+from app.models.event_log import EventLog
 from app.models.finding import Finding, FindingEngine
+from app.models.patch import Patch, PatchState
+from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
+from app.remediation.context import ContextTooLarge, apply_patch, extract_target_unit
+from app.remediation.decision import Decision, decide
+from app.remediation.gate import filter_findings
+from app.remediation.llm import propose_patch
+from app.remediation.regression import check_regression
+from app.remediation.sca_bumper import propose_sca_bump
+from app.remediation.validator import validate_patch
 from app.worker.celery_app import celery_app
 
 log = structlog.get_logger()
@@ -41,16 +53,33 @@ def scan_repository_task(
     try:
         _clone(repo_url, tmpdir, commit_sha)
         results = _run_engines_parallel(tmpdir)
-        counts = _persist_all(scan_run_id, repository_id, results)
+        counts = _persist_all(scan_run_id, repository_id, results, repo_path=tmpdir)
+
+        patch_counts = _remediate_findings(scan_run_id, repository_id, tmpdir)
+
+        validation_counts = _validate_and_decide(scan_run_id, tmpdir)
+
+        publish_counts = _publish_patches_as_prs(
+            scan_run_id, repository_id, commit_sha, mr_context, repo_path=tmpdir,
+        )
+
         _complete_scan_run(scan_run_id, sum(counts.values()))
 
         total = sum(counts.values())
-        log.info("scan.completed", scan_run_id=scan_run_id, totals=counts)
+        log.info("scan.completed", scan_run_id=scan_run_id, totals=counts,
+                 patches=patch_counts, validation=validation_counts, published=publish_counts)
 
         if mr_context and total > 0:
             _publish_to_mr(scan_run_id, mr_context)
 
-        return {"scan_run_id": scan_run_id, "finding_counts": counts, "total": total}
+        return {
+            "scan_run_id": scan_run_id,
+            "finding_counts": counts,
+            "patch_counts": patch_counts,
+            "validation_counts": validation_counts,
+            "publish_counts": publish_counts,
+            "total": total,
+        }
 
     except Exception as exc:
         _fail_scan_run(scan_run_id, str(exc))
@@ -89,6 +118,7 @@ def _persist_all(
     scan_run_id: str,
     repository_id: str,
     results: dict[str, Any],
+    repo_path: str | None = None,
 ) -> dict[str, int]:
     counts = {"semgrep": 0, "trivy": 0, "gitleaks": 0}
 
@@ -114,7 +144,9 @@ def _persist_all(
                 session.flush()
                 dep_cache[key] = dep
             dep = dep_cache[key]
-            f = trivy_engine.parse_finding(vuln, scan_run_id, repository_id, dep.id)
+            f = trivy_engine.parse_finding(
+                vuln, scan_run_id, repository_id, dep.id, repo_root=repo_path,
+            )
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -136,6 +168,389 @@ def _persist_all(
 
         session.commit()
     return counts
+
+
+# ── RF-LLM-01 remediation ────────────────────────────────────────────────────
+
+
+def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) -> dict[str, int]:
+    """RF-GATE-01 → RF-SAST-02 context extraction → RF-LLM-01 patch generation.
+    Returns {proposed, discarded} counts. Does not run VAL-01 / VAL-02 (Increment 4)."""
+    counts = {"proposed": 0, "discarded": 0}
+
+    with get_session() as session:
+        repo = session.get(Repository, repository_id)
+        sr = session.get(ScanRun, scan_run_id)
+        config = repo.configuration if repo else None
+        findings = list(sr.findings) if sr else []
+        # Force every attribute we'll read later to be fully loaded, then detach
+        # from the session so the per-finding LLM loop can run without holding
+        # a DB connection across each inference call.
+        for f in findings:
+            _ = (f.id, f.severity, f.engine, f.file_path, f.start_line, f.end_line,
+                 f.cwe_id, f.cwe_name, f.rule_id, f.message, f.language,
+                 dict(f.raw_output) if f.raw_output else {})
+        if config:
+            _ = (config.severity_threshold,
+                 list(config.exclusion_paths or []),
+                 list(config.excluded_rules or []))
+        session.expunge_all()
+
+    kept = filter_findings(findings, config)
+    log.info("remediation.gate", total=len(findings), kept=len(kept))
+
+    for finding in kept:
+        # SCA findings go to the deterministic bumper, not the LLM. The LLM is
+        # unreliable at manifest-level edits (observed: dropping lines, hallucinating
+        # deps) and Trivy already gives us the exact FixedVersion.
+        if finding.engine == FindingEngine.trivy:
+            patch_dto = propose_sca_bump(finding, repo_path)
+            # Unit range = the single manifest line we rewrite
+            unit_start = finding.start_line or 0
+            unit_end = finding.end_line or 0
+            source = "sca_bumper"
+        else:
+            try:
+                unit = extract_target_unit(finding, repo_path)
+            except (FileNotFoundError, ContextTooLarge) as exc:
+                _save_discarded(finding.id, f"context: {exc}")
+                counts["discarded"] += 1
+                continue
+            except Exception as exc:
+                log.error("context.unexpected_error", finding_id=finding.id, error=str(exc))
+                _save_discarded(finding.id, f"context error: {exc}")
+                counts["discarded"] += 1
+                continue
+            patch_dto = propose_patch(finding, unit.text)
+            unit_start = unit.start_line
+            unit_end = unit.end_line
+            source = "llm"
+
+        _save_patch(finding.id, patch_dto, unit_start, unit_end, source=source)
+        counts["proposed" if patch_dto.can_fix else "discarded"] += 1
+
+    return counts
+
+
+def _save_patch(finding_id: str, patch_dto, unit_start: int, unit_end: int, source: str = "llm") -> None:
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding_id,
+            can_fix=patch_dto.can_fix,
+            cwe=patch_dto.cwe,
+            explanation=patch_dto.explanation,
+            fixed_code=patch_dto.fixed_code,
+            change_summary=patch_dto.change_summary,
+            confidence=patch_dto.confidence,
+            residual_risk=patch_dto.residual_risk,
+            unit_start_line=unit_start,
+            unit_end_line=unit_end,
+            state=PatchState.proposed if patch_dto.can_fix else PatchState.discarded,
+            llm_model=settings.llm_model if source == "llm" else "sca_bumper",
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_proposed", {
+            "finding_id": finding_id,
+            "can_fix": patch_dto.can_fix,
+            "confidence": patch_dto.confidence,
+            "cwe": patch_dto.cwe,
+            "source": source,
+        })
+        session.commit()
+
+
+def _save_discarded(finding_id: str, reason: str) -> None:
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding_id,
+            can_fix=False,
+            cwe="",
+            residual_risk=reason,
+            state=PatchState.discarded,
+            llm_model=settings.llm_model,
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_discarded", {
+            "finding_id": finding_id, "reason": reason,
+        })
+        session.commit()
+
+
+# ── RF-VAL-01 + RF-GATE-02 + RF-VAL-02 ────────────────────────────────────
+
+
+def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
+    """For each Patch in state=proposed, run VAL-01 + GATE-02 and apply VAL-02."""
+    counts = {"validated": 0, "human_review": 0, "discarded": 0}
+
+    with get_session() as session:
+        sr = session.get(ScanRun, scan_run_id)
+        if not sr:
+            return counts
+        pending: list[tuple[str, str, str, float, int, int]] = []
+        for f in sr.findings:
+            for p in f.patches:
+                if p.state == PatchState.proposed and p.can_fix:
+                    pending.append((p.id, f.id, p.fixed_code, p.confidence,
+                                    p.unit_start_line, p.unit_end_line))
+        session.expunge_all()
+
+    for patch_id, finding_id, fixed_code, confidence, unit_start, unit_end in pending:
+        with get_session() as session:
+            finding = session.get(Finding, finding_id)
+            repo = session.get(Repository, finding.repository_id)
+            config = repo.configuration if repo else None
+            _ = (finding.file_path, finding.start_line, finding.end_line,
+                 finding.language, finding.engine, finding.rule_id, finding.raw_output)
+            if config:
+                _ = (config.confidence_threshold,)
+            session.expunge_all()
+
+        validation = validate_patch(finding, fixed_code, repo_path,
+                                    unit_start_line=unit_start, unit_end_line=unit_end)
+        regression = check_regression(finding, fixed_code, repo_path,
+                                      unit_start_line=unit_start, unit_end_line=unit_end)
+        decision = decide(confidence, validation, regression, config)
+
+        _apply_decision(patch_id, validation, regression, decision)
+
+        if decision.decision == Decision.auto_publish:
+            counts["validated"] += 1
+        elif decision.decision == Decision.human_review:
+            counts["human_review"] += 1
+        else:
+            counts["discarded"] += 1
+
+    return counts
+
+
+def _apply_decision(patch_id: str, validation, regression, decision_result) -> None:
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p:
+            return
+        p.val01_compiles = validation.compiles
+        p.val01_tests_pass = validation.tests_pass
+        p.val01_error = validation.error
+        p.gate02_rule_cleared = regression.rule_cleared
+        p.gate02_diff_in_scope = regression.diff_in_scope
+        p.gate02_out_of_scope_paths = regression.out_of_scope_paths or []
+
+        if decision_result.decision == Decision.auto_publish:
+            p.state = PatchState.validated
+        elif decision_result.decision == Decision.human_review:
+            p.state = PatchState.validated  # same state; publication just requires manual trigger
+        else:
+            p.state = PatchState.rejected
+
+        log_event(session, "patch", patch_id, "decision_resolved", {
+            "decision": decision_result.decision.value,
+            "reasons": decision_result.reasons,
+            "val01_compiles": validation.compiles,
+            "val01_tests_pass": validation.tests_pass,
+            "gate02_rule_cleared": regression.rule_cleared,
+            "gate02_diff_in_scope": regression.diff_in_scope,
+        })
+        session.commit()
+
+
+# ── RF-PR-01: open a Pull Request per auto-publish-eligible patch ──────────
+
+
+def _publish_patches_as_prs(
+    scan_run_id: str,
+    repository_id: str,
+    commit_sha: str,
+    mr_context: dict | None,
+    repo_path: str,
+) -> dict[str, int]:
+    """Open a GitLab MR per logical group of auto_publish-ed Patches:
+    - SCA (Trivy) patches are grouped by manifest file (Dependabot-style),
+      one MR per manifest with all bumps combined.
+    - SAST / secret patches each get their own MR (they are semantically distinct)."""
+    counts = {"opened": 0, "skipped": 0, "failed": 0}
+
+    if not mr_context or not mr_context.get("gitlab_project_id"):
+        log.info("publish.skipped", reason="no mr_context")
+        return counts
+
+    from app.vcs.gitlab import GitLabClient
+
+    project_id = mr_context["gitlab_project_id"]
+    client = GitLabClient()
+
+    sca_by_file: dict[str, list[dict]] = {}
+    individual: list[dict] = []
+    base_branch: str = ""
+
+    with get_session() as session:
+        sr = session.get(ScanRun, scan_run_id)
+        if not sr:
+            return counts
+        base_branch = sr.branch
+        for f in sr.findings:
+            for p in f.patches:
+                if p.state != PatchState.validated or not p.can_fix:
+                    continue
+                event_decision = (
+                    session.query(EventLog)
+                    .filter_by(entity_type="patch", entity_id=p.id, event_type="decision_resolved")
+                    .order_by(EventLog.created_at.desc()).first()
+                )
+                if not event_decision or event_decision.payload.get("decision") != "auto_publish":
+                    continue
+
+                raw = f.raw_output or {}
+                candidate = {
+                    "patch_id": p.id,
+                    "file_path": f.file_path,
+                    "fixed_code": p.fixed_code,
+                    "change_summary": p.change_summary,
+                    "explanation": p.explanation,
+                    "unit_start": p.unit_start_line,
+                    "unit_end": p.unit_end_line,
+                    "cwe": p.cwe,
+                    "rule_id": f.rule_id,
+                    "pkg_name": raw.get("PkgName", ""),
+                    "installed_version": raw.get("InstalledVersion", ""),
+                    "fixed_version": raw.get("FixedVersion", ""),
+                }
+                if f.engine == FindingEngine.trivy:
+                    sca_by_file.setdefault(f.file_path, []).append(candidate)
+                else:
+                    individual.append(candidate)
+        session.expunge_all()
+
+    # SCA batches — one MR per manifest
+    for file_path, batch in sca_by_file.items():
+        try:
+            mr_iid = _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_path)
+            for c in batch:
+                _mark_published(c["patch_id"], mr_iid)
+            counts["opened"] += 1
+            log.info("publish.opened_sca_batch", file=file_path, count=len(batch), mr_iid=mr_iid)
+        except Exception as exc:
+            log.error("publish.batch_failed", file=file_path, error=str(exc))
+            counts["failed"] += 1
+
+    # Individual MRs for SAST/secrets
+    for c in individual:
+        try:
+            mr_iid = _publish_individual_patch(client, project_id, base_branch, c, repo_path)
+            _mark_published(c["patch_id"], mr_iid)
+            counts["opened"] += 1
+            log.info("publish.opened", patch_id=c["patch_id"], mr_iid=mr_iid)
+        except Exception as exc:
+            log.error("publish.failed", patch_id=c["patch_id"], error=str(exc))
+            counts["failed"] += 1
+
+    return counts
+
+
+def _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_path) -> int | None:
+    """Combine all SCA patches for one manifest into a single MR."""
+    import hashlib
+
+    original = (Path(repo_path) / file_path).read_text(encoding="utf-8", errors="replace")
+
+    # Apply bumps in reverse line order so earlier splices never shift later line numbers
+    patched = original
+    for c in sorted(batch, key=lambda b: -b["unit_start"]):
+        patched = apply_patch(patched, c["fixed_code"], c["unit_start"], c["unit_end"])
+
+    file_slug = file_path.replace("/", "_").replace(".", "_")
+    batch_hash = hashlib.sha256(
+        ",".join(sorted(c["patch_id"] for c in batch)).encode()
+    ).hexdigest()[:8]
+    branch_name = f"mendra/sca-{file_slug}-{batch_hash}"
+    commit_msg = f"Mendra: bump {len(batch)} vulnerable deps in {file_path}"
+
+    body_lines = [
+        f"## Mendra batched security fix for `{file_path}`",
+        "",
+        f"This Pull Request bumps **{len(batch)} vulnerable dependencies** to their fixed versions.",
+        "",
+        "| Package | Current | Fixed | CVE |",
+        "|---------|---------|-------|-----|",
+    ]
+    for c in sorted(batch, key=lambda b: b["pkg_name"].lower()):
+        body_lines.append(
+            f"| `{c['pkg_name']}` | `{c['installed_version']}` | `{c['fixed_version']}` | {c['rule_id']} |"
+        )
+    body_lines += [
+        "",
+        "Each bump was deterministically generated from Trivy's `FixedVersion` field and validated "
+        "by Mendra's deterministic gates (compile check, originating-rule re-run, diff-scope check). "
+        "Human review is recommended before merging — version bumps can introduce breaking changes.",
+    ]
+    description = "\n".join(body_lines)
+
+    client.create_commit_on_new_branch(
+        project_id=project_id,
+        branch=branch_name,
+        start_branch=base_branch,
+        commit_message=commit_msg,
+        file_path=file_path,
+        file_content=patched,
+    )
+    mr = client.open_merge_request(
+        project_id=project_id,
+        source_branch=branch_name,
+        target_branch=base_branch,
+        title=f"[Mendra] Bump {len(batch)} vulnerable deps in {file_path}",
+        description=description,
+    )
+    return mr.get("iid")
+
+
+def _publish_individual_patch(client, project_id, base_branch, c, repo_path) -> int | None:
+    """One SAST or secret patch → one MR (each is a semantically distinct change)."""
+    original = (Path(repo_path) / c["file_path"]).read_text(encoding="utf-8", errors="replace")
+    spliced = apply_patch(original, c["fixed_code"], c["unit_start"], c["unit_end"])
+    branch_name = f"mendra/fix-{c['patch_id'][:8]}"
+    commit_msg = f"Mendra: {c['change_summary'] or 'security fix'}"
+    client.create_commit_on_new_branch(
+        project_id=project_id,
+        branch=branch_name,
+        start_branch=base_branch,
+        commit_message=commit_msg,
+        file_path=c["file_path"],
+        file_content=spliced,
+    )
+    mr = client.open_merge_request(
+        project_id=project_id,
+        source_branch=branch_name,
+        target_branch=base_branch,
+        title=f"[Mendra] {c['change_summary'] or 'security fix'}",
+        description=_mr_description(c["explanation"], c["patch_id"]),
+    )
+    return mr.get("iid")
+
+
+def _mr_description(explanation: str, patch_id: str) -> str:
+    return (
+        "## Mendra automated security fix\n\n"
+        f"{explanation}\n\n"
+        "---\n"
+        f"Patch ID: `{patch_id}`  \n"
+        "This Pull Request was proposed by Mendra and validated by its deterministic gates "
+        "(compile check, originating-rule re-run, diff-scope check). It requires human approval "
+        "before merging."
+    )
+
+
+def _mark_published(patch_id: str, mr_iid: int | None) -> None:
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p:
+            return
+        p.state = PatchState.published
+        p.published_mr_iid = mr_iid
+        p.published_at = datetime.now(timezone.utc)
+        log_event(session, "patch", patch_id, "patch_published", {"mr_iid": mr_iid})
+        session.commit()
 
 
 # ── VCS publication ──────────────────────────────────────────────────────────
