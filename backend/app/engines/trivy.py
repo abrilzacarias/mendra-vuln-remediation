@@ -25,12 +25,19 @@ def run_trivy(repo_path: str | Path) -> dict[str, Any]:
     """RF-SCA-01: invoke Trivy filesystem scan and return raw JSON output."""
     repo_path = Path(repo_path)
 
+    # The vulnerability DB is pre-fetched into the image at build time
+    # (backend/Dockerfile `trivy image --download-db-only`). We pass
+    # --skip-db-update so a scan never blocks on a network fetch — on a slow or
+    # offline host the live download has timed out at 10 min, which blows the
+    # whole scan budget.
     cmd = [
         "trivy",
         "fs",
         "--format", "json",
         "--scanners", "vuln",
-        "--timeout", "15m",  # Trivy's own internal timeout; survives slow DB refreshes
+        "--skip-db-update",
+        "--skip-java-db-update",
+        "--timeout", "15m",
         "--quiet",
         str(repo_path),
     ]

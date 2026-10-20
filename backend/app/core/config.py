@@ -16,12 +16,22 @@ class Settings(BaseSettings):
     trivy_timeout_seconds: int = 600
     gitleaks_timeout_seconds: int = 300
 
-    # LLM / Ollama
-    llm_model: str = "qwen2.5-coder:7b-instruct"
+    # LLM / Ollama — Q8 chosen as the Phase C running model.
+    # CLAUDE.md tech stack lists "FP16 on RTX 3060 12 GB, Q8 fallback"; FP16 at
+    # ~15 GB does not fit in 12 GB VRAM once context + KV cache are loaded, so
+    # Q8_0 (~8 GB) is the practical canonical. Quality delta vs FP16 is <1%.
+    llm_model: str = "qwen2.5-coder:7b-instruct-q8_0"
     llm_num_ctx: int = 8192
     llm_timeout_seconds: int = 300
 
     log_level: str = "INFO"
+
+    # Dashboard dev + self-hosted deployment origins allowed by CORS
+    cors_allow_origins: list[str] = [
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:5173",
+    ]
 
 
 settings = Settings()

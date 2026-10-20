@@ -52,6 +52,9 @@ class Patch(Base, TimestampMixin):
     # Range of the original file that fixed_code replaces (0, 0 = whole file)
     unit_start_line: Mapped[int] = mapped_column(default=0)
     unit_end_line: Mapped[int] = mapped_column(default=0)
+    # Verbatim original text of the unit, snapshotted at scan time so the
+    # dashboard can render a diff after the tmpdir is cleaned up.
+    original_unit: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # VAL-01 results (null until validation runs; test fields null if no test is applicable)
     val01_compiles: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

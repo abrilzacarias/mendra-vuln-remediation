@@ -200,15 +200,12 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     log.info("remediation.gate", total=len(findings), kept=len(kept))
 
     for finding in kept:
-        # SCA findings go to the deterministic bumper, not the LLM. The LLM is
-        # unreliable at manifest-level edits (observed: dropping lines, hallucinating
-        # deps) and Trivy already gives us the exact FixedVersion.
         if finding.engine == FindingEngine.trivy:
             patch_dto = propose_sca_bump(finding, repo_path)
-            # Unit range = the single manifest line we rewrite
             unit_start = finding.start_line or 0
             unit_end = finding.end_line or 0
             source = "sca_bumper"
+            original_unit = _slice_original_unit(repo_path, finding.file_path, unit_start, unit_end)
         else:
             try:
                 unit = extract_target_unit(finding, repo_path)
@@ -225,14 +222,23 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"
+            original_unit = unit.text
 
-        _save_patch(finding.id, patch_dto, unit_start, unit_end, source=source)
+        _save_patch(finding.id, patch_dto, unit_start, unit_end, source=source,
+                    original_unit=original_unit)
         counts["proposed" if patch_dto.can_fix else "discarded"] += 1
 
     return counts
 
 
-def _save_patch(finding_id: str, patch_dto, unit_start: int, unit_end: int, source: str = "llm") -> None:
+def _save_patch(
+    finding_id: str,
+    patch_dto,
+    unit_start: int,
+    unit_end: int,
+    source: str = "llm",
+    original_unit: str | None = None,
+) -> None:
     with get_session() as session:
         p = Patch(
             finding_id=finding_id,
@@ -245,6 +251,7 @@ def _save_patch(finding_id: str, patch_dto, unit_start: int, unit_end: int, sour
             residual_risk=patch_dto.residual_risk,
             unit_start_line=unit_start,
             unit_end_line=unit_end,
+            original_unit=original_unit,
             state=PatchState.proposed if patch_dto.can_fix else PatchState.discarded,
             llm_model=settings.llm_model if source == "llm" else "sca_bumper",
         )
@@ -258,6 +265,25 @@ def _save_patch(finding_id: str, patch_dto, unit_start: int, unit_end: int, sour
             "source": source,
         })
         session.commit()
+
+
+def _slice_original_unit(repo_path: str, file_path: str, start_line: int, end_line: int) -> str | None:
+    """Read lines [start_line, end_line] (1-indexed, inclusive) from the file.
+    Used by the SCA path to snapshot the original manifest line being bumped,
+    so the dashboard can render a diff after the tmpdir is cleaned up."""
+    if start_line <= 0 or end_line <= 0 or start_line > end_line:
+        return None
+    try:
+        full = Path(repo_path) / file_path
+        if not full.exists():
+            return None
+        lines = full.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        start_idx = start_line - 1
+        end_idx = end_line
+        return "".join(lines[start_idx:end_idx])
+    except Exception as exc:
+        log.warning("original_unit.slice_failed", file=file_path, error=str(exc))
+        return None
 
 
 def _save_discarded(finding_id: str, reason: str) -> None:

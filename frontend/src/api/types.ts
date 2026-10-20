@@ -1,0 +1,210 @@
+/** Shapes returned by the FastAPI backend (keep in sync with
+ *  backend/app/schemas/dashboard.py). */
+
+export type SeverityCounts = {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+};
+
+export type TrendPoint = { date: string; open_findings: number };
+
+export type OpenPrSummary = {
+  patch_id: string;
+  mr_iid: number | null;
+  title: string;
+  cwe: string | null;
+  severity: string;
+  detected_label: string;
+  check_state: "ok" | "running" | "failed" | "unknown";
+};
+
+export type ScanRunSummary = {
+  id: string;
+  commit_sha: string;
+  branch: string;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  finding_count: number;
+  duration_label: string;
+};
+
+export type DashboardSummary = {
+  repository_id: string;
+  repository_name: string;
+  health_score: number;
+  health_score_delta_30d: number;
+  open_findings: SeverityCounts;
+  open_findings_total: number;
+  sast_count: number;
+  sca_count: number;
+  open_pr_count: number;
+  pr_check_breakdown: Record<string, number>;
+  resolved_30d: number;
+  median_detection_to_pr_seconds: number | null;
+  trend_30d: TrendPoint[];
+  open_prs: OpenPrSummary[];
+  recent_runs: ScanRunSummary[];
+  last_scan: ScanRunSummary | null;
+};
+
+export type FindingPatchSummary = {
+  state: "none" | "proposed" | "validated" | "published" | "rejected";
+  mr_iid: number | null;
+  label: string;
+};
+
+export type FindingListItem = {
+  id: string;
+  engine: "semgrep" | "trivy" | "gitleaks";
+  rule_id: string;
+  cwe_id: string | null;
+  severity: string;
+  message: string;
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  language: string | null;
+  pkg_name: string | null;
+  installed_version: string | null;
+  fixed_version: string | null;
+  created_at: string;
+  detected_label: string;
+  patch: FindingPatchSummary;
+};
+
+export type FindingListResponse = {
+  items: FindingListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+
+export type EventLogEntry = {
+  event_type: string;
+  created_at: string;
+  payload: Record<string, unknown>;
+};
+
+export type PatchDetail = {
+  id: string;
+  finding_id: string;
+  state: string;
+  can_fix: boolean;
+  cwe: string;
+  explanation: string;
+  fixed_code: string;
+  original_unit: string | null;
+  change_summary: string;
+  confidence: number;
+  residual_risk: string;
+  llm_model: string;
+  unit_start_line: number;
+  unit_end_line: number;
+  val01_compiles: boolean | null;
+  val01_tests_pass: boolean | null;
+  val01_error: string | null;
+  gate02_rule_cleared: boolean | null;
+  gate02_diff_in_scope: boolean | null;
+  gate02_out_of_scope_paths: unknown[] | null;
+  published_mr_iid: number | null;
+  published_at: string | null;
+  created_at: string;
+};
+
+export type FindingDetail = FindingListItem & {
+  repository_id: string;
+  scan_run_id: string;
+  cwe_name: string | null;
+  code_snippet: string | null;
+  code_snippet_start: number;
+  history: EventLogEntry[];
+  latest_patch: PatchDetail | null;
+};
+
+export type KpiValue = {
+  key: string;
+  label: string;
+  value: number;
+  unit: "percent" | "seconds";
+};
+
+export type MetricsBreakdownRow = {
+  engine: string;
+  tp_pct: number;
+  tn_pct: number;
+  syntactic_pct: number;
+  functional_pct: number;
+  median_time_seconds: number;
+};
+
+export type MetricsResponse = {
+  period_label: string;
+  kpis: KpiValue[];
+  breakdown: MetricsBreakdownRow[];
+  sample_size: number;
+  note: string;
+};
+
+export type SastCategory = {
+  key: string;       // 'A01'..'A10' | 'A00'
+  tag: string;       // 'A01:2021' or '—'
+  label: string;
+  total: number;
+  severities: SeverityCounts;
+  cwes: string[];
+};
+
+export type SastCategoriesResponse = {
+  repository_id: string | null;
+  total: number;
+  categories: SastCategory[];
+};
+
+export type PullRequestSummary = {
+  mr_iid: number | null;
+  patch_id: string;
+  title: string;
+  severity: string;
+  file_paths: string[];
+  cwes: string[];
+  fix_count: number;
+  created_at: string;
+  check_state: "ok" | "running" | "failed" | "unknown";
+  state: "opened" | "merged" | "closed";
+};
+
+export type PullRequestFixItem = {
+  patch_id: string;
+  finding_id: string;
+  cwe: string;
+  severity: string;
+  change_summary: string;
+  file_path: string;
+  pkg_name: string | null;
+  installed_version: string | null;
+  fixed_version: string | null;
+  val01_compiles: boolean | null;
+  val01_tests_pass: boolean | null;
+  gate02_rule_cleared: boolean | null;
+  confidence: number;
+};
+
+export type PullRequestDetail = {
+  mr_iid: number;
+  title: string;
+  severity: string;
+  state: "opened" | "merged" | "closed";
+  check_state: "ok" | "running" | "failed" | "unknown";
+  fix_count: number;
+  file_paths: string[];
+  cwes: string[];
+  created_at: string;
+  published_at: string | null;
+  branch_hint: string | null;
+  severity_breakdown: SeverityCounts;
+  fixes: PullRequestFixItem[];
+};

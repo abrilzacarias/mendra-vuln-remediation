@@ -1,8 +1,13 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.dashboard import router as dashboard_router
+from app.api.findings import router as findings_router
 from app.api.health import router as health_router
+from app.api.metrics import router as metrics_router
+from app.api.patches import router as patches_router
 from app.api.scans import router as scans_router
 from app.api.webhooks import router as webhooks_router
 from app.core.config import settings
@@ -27,10 +32,29 @@ app = FastAPI(
         {"name": "health", "description": "Liveness and readiness checks."},
         {"name": "scans", "description": "Register repositories and inspect scan results."},
         {"name": "webhooks", "description": "VCS platform webhook receivers."},
+        {"name": "dashboard", "description": "Hub summary consumed by the web dashboard."},
+        {"name": "findings", "description": "Findings list and detail for RF-PAN-02."},
+        {"name": "patches", "description": "Patch detail and pull-request list."},
+        {"name": "metrics", "description": "RF-PAN-01 — the five absolute indicators."},
     ],
     lifespan=lifespan,
+)
+
+# The Vite dev server (http://localhost:5173) and the self-hosted dashboard
+# both call this backend from the browser. Dev-friendly CORS is fine for a
+# self-hosted tool whose auth is handled upstream (RF-LOG-01).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_allow_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(health_router)
 app.include_router(scans_router)
 app.include_router(webhooks_router)
+app.include_router(dashboard_router)
+app.include_router(findings_router)
+app.include_router(patches_router)
+app.include_router(metrics_router)
