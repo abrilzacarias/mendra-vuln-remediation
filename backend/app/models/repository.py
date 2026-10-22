@@ -20,6 +20,9 @@ class Repository(Base, TimestampMixin):
     configuration: Mapped[Configuration | None] = relationship(
         back_populates="repository", uselist=False, cascade="all, delete-orphan"
     )
+    users: Mapped[list[User]] = relationship(
+        secondary="user_repositories", back_populates="repositories"
+    )
 
 
 class Configuration(Base, TimestampMixin):
@@ -39,3 +42,4 @@ class Configuration(Base, TimestampMixin):
 
 
 from app.models.scan_run import ScanRun  # noqa: E402 — avoids circular import at class level
+from app.models.user import User  # noqa: E402

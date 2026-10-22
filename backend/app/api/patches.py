@@ -5,11 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.api.auth import current_user
 from app.api.findings import _patch_to_detail
 from app.api.dashboard import _humanize_relative, _check_state_for  # noqa: F401
 from app.core.database import get_db
 from app.models.finding import Finding
 from app.models.patch import Patch, PatchState
+from app.models.user import User
 from app.schemas.dashboard import (
     PatchDetail,
     PullRequestDetail,
@@ -22,7 +24,11 @@ router = APIRouter(prefix="/api/v1", tags=["patches"])
 
 
 @router.get("/patches/{patch_id}", response_model=PatchDetail)
-def get_patch(patch_id: str, db: Session = Depends(get_db)):
+def get_patch(
+    patch_id: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(current_user),
+):
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
@@ -37,6 +43,7 @@ def list_pull_requests(
     repository_id: str | None = None,
     state: str = Query("opened", description="opened | merged | closed | all"),
     db: Session = Depends(get_db),
+    _: User = Depends(current_user),
 ):
     """List one row per merge request, aggregating Patches that share an MR.
 
@@ -120,7 +127,11 @@ def _pr_state(p: Patch) -> str:
 
 
 @router.get("/pull-requests/{mr_iid}", response_model=PullRequestDetail)
-def get_pull_request(mr_iid: int, db: Session = Depends(get_db)):
+def get_pull_request(
+    mr_iid: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(current_user),
+):
     """Detail view for one GitLab MR: every Patch that shares `published_mr_iid`."""
     patches = (
         db.query(Patch)

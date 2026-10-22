@@ -2,14 +2,20 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
+import { AuthProvider } from "./auth/AuthProvider";
 import { I18nProvider } from "./i18n";
+import { RepoProvider } from "./repos/RepoContext";
 import "./styles/globals.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <I18nProvider>
       <BrowserRouter>
-        <App />
+        <AuthProvider>
+          <RepoProvider>
+            <App />
+          </RepoProvider>
+        </AuthProvider>
       </BrowserRouter>
     </I18nProvider>
   </React.StrictMode>

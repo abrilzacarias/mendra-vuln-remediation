@@ -415,6 +415,56 @@ export const en = {
     config: "Settings",
   },
 
+  login: {
+    // Right pane
+    title: "Sign in",
+    subtitle: "Authentication is handled by your organisation's GitLab instance. You will be redirected to authorise this application and returned here afterwards.",
+    signInWithGitLab: "Continue with GitLab",
+    privacyHint: "Mendra stores profile information and an access token scoped to the permissions you grant. No passwords are received or stored by this application.",
+    footer: "© {year} Mendra. Open-source vulnerability remediation.",
+    // Left pane (brand / value prop)
+    brandTagline: "Vulnerability remediation integrated into your delivery pipeline.",
+    brandSubtitle: "Mendra detects, patches, and publishes security fixes within your existing Pull Request review workflow, using a language model deployed on infrastructure you administer.",
+    featureSelfHostedTitle: "Self-hosted deployment",
+    featureSelfHostedBody: "Source code and findings remain inside your network. The scanning engines, the model, and the dashboard all run on infrastructure you manage.",
+    featureLlmTitle: "On-premise inference",
+    featureLlmBody: "The language model executes on your own hardware. Code snippets, prompts, and generated patches are never transmitted to third-party services.",
+    featurePrTitle: "Reviewable Pull Requests",
+    featurePrBody: "Every proposed fix is published as a Pull Request subject to the review and approval process your team already uses. Mendra does not merge code autonomously.",
+  },
+
+  user: {
+    logout: "Sign out",
+    signedInAs: "Signed in as {name}",
+  },
+
+  repos: {
+    breadcrumb: "Repositories",
+    addTitle: "Connect a repository",
+    addSubtitle: "Select a GitLab project you have access to. Mendra will register a webhook and begin scanning on the next push or merge request.",
+    searchPlaceholder: "Search by name or description…",
+    loading: "Loading repositories from GitLab…",
+    loadError: "Could not load repositories",
+    connectError: "Could not connect the repository",
+    emptyTitle: "No repositories found",
+    emptyFiltered: "No projects match your search. Try a different term.",
+    emptyNoAccess: "Your GitLab account does not have Developer access to any projects. Ask an administrator to grant access, then reload.",
+    connect: "Connect",
+    connecting: "Connecting…",
+    alreadyConnected: "Already connected",
+    visibility: {
+      public: "Public",
+      internal: "Internal",
+      private: "Private",
+    },
+    pickOne: "Select a repository",
+    oneConnected: "1 repository connected",
+    manyConnected: "{n} repositories connected",
+    addFirst: "Connect a repository",
+    addFirstHint: "No repositories connected yet",
+    addMore: "Connect another repository",
+  },
+
   onboarding: {
     header: "Mendra",
     hostHint: "Self-hosted · {host}",

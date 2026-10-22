@@ -2,7 +2,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { App } from "../App";
+import { AuthProvider } from "../auth/AuthProvider";
 import { I18nProvider } from "../i18n";
+import { RepoProvider } from "../repos/RepoContext";
 
 type FetchHandler = (url: string) => { ok?: boolean; status?: number; body: unknown };
 
@@ -24,6 +26,29 @@ function stubFetch(handler: FetchHandler) {
 }
 
 const DEFAULT_HANDLER: FetchHandler = (url) => {
+  if (url.includes("/api/v1/auth/me")) {
+    return {
+      body: { id: "u1", username: "alice", email: "alice@example.com", name: "Alice", avatar_url: null },
+    };
+  }
+  if (url.includes("/api/v1/repositories") && !url.includes("/connect")) {
+    return {
+      body: {
+        items: [
+          {
+            id: "repo-1",
+            name: "demo/app",
+            url: "http://gitlab/demo/app.git",
+            gitlab_project_id: 1,
+            provider: "GitLab",
+            active: true,
+            created_at: new Date().toISOString(),
+            added_by_username: "alice",
+          },
+        ],
+      },
+    };
+  }
   if (url.includes("/api/v1/findings/sast-categories")) {
     return { body: { repository_id: null, total: 0, categories: [] } };
   }
@@ -79,7 +104,11 @@ function renderAt(path: string) {
   return render(
     <I18nProvider>
       <MemoryRouter initialEntries={[path]}>
-        <App />
+        <AuthProvider>
+          <RepoProvider>
+            <App />
+          </RepoProvider>
+        </AuthProvider>
       </MemoryRouter>
     </I18nProvider>
   );
@@ -94,20 +123,25 @@ describe("Mendra app shell (English default)", () => {
 
   it("renders Mendra in the sidebar on the dashboard route", async () => {
     renderAt("/dashboard");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument()
+    );
     expect(screen.getAllByText(/Mendra/)[0]).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText("72")).toBeInTheDocument());
   });
 
   it("renders onboarding without the shell when at /onboarding", () => {
     renderAt("/onboarding");
+    // Onboarding is public, so no auth wait needed
     expect(screen.getByRole("heading", { name: /Connect your repository/i })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Principal" })).not.toBeInTheDocument();
   });
 
   it("renders the SCA findings heading and empty-state message in English", async () => {
     renderAt("/hallazgos/sca");
-    expect(screen.getByRole("heading", { name: /SCA findings/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /SCA findings/ })).toBeInTheDocument()
+    );
     await waitFor(() =>
       expect(screen.getByText(/No SCA findings/)).toBeInTheDocument()
     );
@@ -115,7 +149,9 @@ describe("Mendra app shell (English default)", () => {
 
   it("renders the SAST categories page with empty state in English", async () => {
     renderAt("/hallazgos/sast");
-    expect(screen.getByRole("heading", { name: /SAST findings/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /SAST findings/ })).toBeInTheDocument()
+    );
     await waitFor(() =>
       expect(screen.getByText(/No open SAST findings/)).toBeInTheDocument()
     );
@@ -123,10 +159,23 @@ describe("Mendra app shell (English default)", () => {
 
   it("renders metrics KPIs after fetch resolves (English labels)", async () => {
     renderAt("/metricas");
-    expect(screen.getByRole("heading", { name: /Evaluation metrics/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /Evaluation metrics/ })).toBeInTheDocument()
+    );
     await waitFor(() =>
       expect(screen.getAllByText(/True positive rate/).length).toBeGreaterThan(0)
     );
     expect(screen.getByText(/91\.4%/)).toBeInTheDocument();
+  });
+
+  it("redirects to /login when the session is anonymous", async () => {
+    stubFetch((url) => {
+      if (url.includes("/api/v1/auth/me")) return { ok: false, status: 401, body: { detail: "nope" } };
+      return DEFAULT_HANDLER(url);
+    });
+    renderAt("/dashboard");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /^Sign in$/i })).toBeInTheDocument()
+    );
   });
 });

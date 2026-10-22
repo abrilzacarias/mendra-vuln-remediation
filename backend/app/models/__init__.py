@@ -5,6 +5,7 @@ from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingS
 from app.models.patch import Patch, PatchState
 from app.models.repository import Configuration, Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
+from app.models.user import User, user_repositories
 
 __all__ = [
     "Base",
@@ -20,4 +21,6 @@ __all__ = [
     "Patch",
     "PatchState",
     "EventLog",
+    "User",
+    "user_repositories",
 ]

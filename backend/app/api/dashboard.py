@@ -9,11 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.api.auth import current_user
 from app.core.database import get_db
 from app.models.finding import Finding, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun
+from app.models.user import User
 from app.schemas.dashboard import (
     DashboardSummary,
     OpenPrSummary,
@@ -26,7 +28,11 @@ router = APIRouter(prefix="/api/v1", tags=["dashboard"])
 
 
 @router.get("/dashboard", response_model=DashboardSummary)
-def get_dashboard(repository_id: str | None = None, db: Session = Depends(get_db)):
+def get_dashboard(
+    repository_id: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(current_user),
+):
     repo = _resolve_repo(db, repository_id)
     if not repo:
         raise HTTPException(status_code=404, detail="No repository registered")
@@ -92,6 +98,8 @@ def get_dashboard(repository_id: str | None = None, db: Session = Depends(get_db
     return DashboardSummary(
         repository_id=repo.id,
         repository_name=repo.name,
+        repository_url=repo.url,
+        provider=_provider_from_url(repo.url),
         health_score=health,
         health_score_delta_30d=6,  # placeholder until we store historic snapshots
         open_findings=severity_counts,
@@ -241,6 +249,20 @@ def _health_score(sev: SeverityCounts, patches: list[Patch], resolved: int) -> i
     reward = min(resolved, 50) * 0.2 + min(len(patches), 10) * 1
     score = int(100 - penalty + reward)
     return max(0, min(100, score))
+
+
+def _provider_from_url(url: str) -> str:
+    """Infer the VCS provider from the clone URL.
+    Self-hosted GitLab appears as "gitlab" in the hostname (compose service name)
+    or as "gitlab.*" on a real deployment, so a substring check is enough."""
+    u = (url or "").lower()
+    if "github.com" in u or "github" in u:
+        return "GitHub"
+    if "bitbucket" in u:
+        return "Bitbucket"
+    if "gitlab" in u:
+        return "GitLab"
+    return "Git"
 
 
 def _humanize_relative(when: datetime) -> str:

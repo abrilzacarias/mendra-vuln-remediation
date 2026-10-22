@@ -5,8 +5,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.auth import current_user
 from app.core.database import get_db
 from app.main import app
+from app.models.user import User
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
@@ -15,10 +17,30 @@ from app.models.scan_run import ScanRun, ScanRunStatus
 
 @pytest.fixture
 def client(db):
+    """TestClient that bypasses auth so we can test business logic in isolation.
+    See test_auth_api.py for tests that exercise the auth dependency itself."""
     def _override_get_db():
         yield db
 
+    def _override_current_user():
+        # Create or reuse a seed user; the data endpoints don't inspect user fields,
+        # they just require ANY authenticated user.
+        existing = db.query(User).first()
+        if existing:
+            return existing
+        u = User(
+            gitlab_user_id=99999,
+            username="testuser",
+            email="test@example.com",
+            name="Test User",
+            gitlab_access_token="test-token",
+        )
+        db.add(u)
+        db.commit()
+        return u
+
     app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[current_user] = _override_current_user
     yield TestClient(app)
     app.dependency_overrides.clear()
 

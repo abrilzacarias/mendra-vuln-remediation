@@ -33,5 +33,19 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
+    # GitLab OAuth (RF-LOG-01). The GitLab instance Mendra authenticates
+    # against is the same one it already clones from (see `gitlab_url`).
+    # `gitlab_public_url` is used only to build the browser-facing authorize
+    # redirect — on docker-compose the backend reaches GitLab via the internal
+    # `http://gitlab` hostname, but the browser needs `http://localhost:8929`.
+    gitlab_oauth_client_id: str = ""
+    gitlab_oauth_client_secret: str = ""
+    gitlab_public_url: str = "http://localhost:8929"
+    oauth_redirect_uri: str = "http://localhost:8000/api/v1/auth/gitlab/callback"
+    dashboard_url: str = "http://localhost:5173"  # where to send the user post-login
+
+    # Signed session cookie. Change in production.
+    session_secret: str = "dev-session-secret-change-in-production"
+
 
 settings = Settings()

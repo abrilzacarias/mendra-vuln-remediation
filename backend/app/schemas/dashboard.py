@@ -46,6 +46,8 @@ class ScanRunSummary(BaseModel):
 class DashboardSummary(BaseModel):
     repository_id: str
     repository_name: str
+    repository_url: str
+    provider: str  # "GitHub" | "GitLab" | "Bitbucket" | "Git"
     health_score: int  # 0..100
     health_score_delta_30d: int
     open_findings: SeverityCounts

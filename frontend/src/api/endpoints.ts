@@ -1,8 +1,10 @@
 import { api } from "./client";
 import type {
+  ConnectedRepository,
   DashboardSummary,
   FindingDetail,
   FindingListResponse,
+  GitLabAccessibleRepo,
   MetricsResponse,
   PatchDetail,
   PullRequestDetail,
@@ -56,4 +58,17 @@ export const pullRequestsApi = {
 export const metricsApi = {
   get: (period: "4w" | "12w" | "6mo" = "12w") =>
     api.get<MetricsResponse>(`/api/v1/metrics?period=${period}`),
+};
+
+export const repositoriesApi = {
+  listConnected: () =>
+    api.get<{ items: ConnectedRepository[] }>("/api/v1/repositories"),
+  listAccessible: () =>
+    api.get<GitLabAccessibleRepo[]>("/api/v1/gitlab/accessible-repos"),
+  connect: (gitlab_project_id: number) =>
+    api.post<ConnectedRepository>("/api/v1/repositories/connect", { gitlab_project_id }),
+  disconnect: (id: string) =>
+    fetch(`/api/v1/repositories/${id}`, { method: "DELETE", credentials: "include" }).then((r) => {
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    }),
 };

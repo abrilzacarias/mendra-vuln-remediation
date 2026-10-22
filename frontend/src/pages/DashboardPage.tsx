@@ -3,19 +3,45 @@ import { dashboardApi } from "../api/endpoints";
 import type { DashboardSummary, OpenPrSummary, ScanRunSummary, TrendPoint } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 
 export function DashboardPage() {
   const { t } = useI18n();
+  const repoState = useRepos();
+  const selectedId = repoState.status === "ready" ? repoState.selected?.id : undefined;
+
   const { status, data, error, reload } = useAsync<DashboardSummary>(
-    () => dashboardApi.summary(),
-    []
+    () => dashboardApi.summary(selectedId),
+    [selectedId]
   );
+
+  // Empty state: logged in, no repos connected yet
+  if (repoState.status === "ready" && repoState.connected.length === 0) {
+    return <EmptyState />;
+  }
 
   if (status === "loading") return <LoadingState />;
   if (status === "error") return <ErrorState message={error.message} onRetry={reload} />;
   if (!data) return null;
 
   return <DashboardView data={data} />;
+
+  function EmptyState() {
+    return (
+      <>
+        <div className="top"><div><h1>{t("dashboard.title")}</h1></div></div>
+        <section className="card" style={{ borderColor: "var(--accent)", background: "#12112B" }}>
+          <h2 style={{ marginBottom: 8 }}>{t("repos.addFirst")}</h2>
+          <p className="mu" style={{ fontSize: 13, marginBottom: 14 }}>
+            {t("repos.addSubtitle")}
+          </p>
+          <a className="btn pri" href="/repositories/add">
+            {t("repos.connect")} →
+          </a>
+        </section>
+      </>
+    );
+  }
 
   function LoadingState() {
     return (

@@ -35,6 +35,8 @@ export type ScanRunSummary = {
 export type DashboardSummary = {
   repository_id: string;
   repository_name: string;
+  repository_url: string;
+  provider: string;
   health_score: number;
   health_score_delta_30d: number;
   open_findings: SeverityCounts;
@@ -162,6 +164,29 @@ export type SastCategoriesResponse = {
   repository_id: string | null;
   total: number;
   categories: SastCategory[];
+};
+
+export type GitLabAccessibleRepo = {
+  gitlab_project_id: number;
+  name: string;
+  description: string | null;
+  default_branch: string | null;
+  web_url: string;
+  http_url_to_repo: string;
+  visibility: "public" | "internal" | "private";
+  last_activity_at: string | null;
+  already_connected: boolean;
+};
+
+export type ConnectedRepository = {
+  id: string;
+  name: string;
+  url: string;
+  gitlab_project_id: number | null;
+  provider: string;
+  active: boolean;
+  created_at: string;
+  added_by_username: string | null;
 };
 
 export type PullRequestSummary = {

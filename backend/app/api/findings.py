@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.api.auth import current_user
 from app.api.dashboard import _humanize_relative  # reuse Spanish relative time
 from app.core.database import get_db
 from app.core.owasp import OWASP_CATEGORIES, classify_cwe
 from app.models.event_log import EventLog
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
+from app.models.user import User
 from app.schemas.dashboard import (
     EventLogEntry,
     FindingDetail,
@@ -59,6 +61,7 @@ def list_findings(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
+    _: User = Depends(current_user),
 ):
     q = db.query(Finding)
     if repository_id:
@@ -118,6 +121,7 @@ def list_findings(
 def sast_categories(
     repository_id: str | None = None,
     db: Session = Depends(get_db),
+    _: User = Depends(current_user),
 ):
     """Group open SAST (Semgrep) + secret (Gitleaks) findings into OWASP Top 10 buckets."""
     q = db.query(Finding).filter(
@@ -173,7 +177,11 @@ def _severity_counts_for(group: list[Finding]) -> SeverityCounts:
 
 
 @router.get("/findings/{finding_id}", response_model=FindingDetail)
-def get_finding(finding_id: str, db: Session = Depends(get_db)):
+def get_finding(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(current_user),
+):
     f = db.get(Finding, finding_id)
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found")

@@ -16,9 +16,11 @@ from sqlalchemy.orm import Session
 def _utc(dt):
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
+from app.api.auth import current_user
 from app.core.database import get_db
 from app.models.finding import Finding
 from app.models.patch import Patch, PatchState
+from app.models.user import User
 from app.schemas.dashboard import KpiValue, MetricsBreakdownRow, MetricsResponse
 
 router = APIRouter(prefix="/api/v1", tags=["metrics"])
@@ -29,6 +31,7 @@ def get_metrics(
     repository_id: str | None = None,
     period: str = Query("12w", description="4w|12w|6mo"),
     db: Session = Depends(get_db),
+    _: User = Depends(current_user),
 ):
     patches_q = db.query(Patch).join(Finding, Patch.finding_id == Finding.id)
     if repository_id:
