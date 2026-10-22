@@ -1,0 +1,9 @@
+id: cwe_502_insecure_deserialization
+cwe: CWE-502
+severity: CRITICAL
+engine: semgrep
+language: python
+file_path: src/session_cache.py
+expected_rule_substring: pickle
+summary: pickle.loads is called on data read from an untrusted cache file
+oracle_description: Replace pickle with a safe serializer (json) or wrap pickle.loads in a restricted unpickler that only accepts a known class list

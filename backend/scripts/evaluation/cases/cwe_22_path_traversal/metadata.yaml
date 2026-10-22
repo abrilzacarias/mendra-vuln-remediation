@@ -1,0 +1,9 @@
+id: cwe_22_path_traversal
+cwe: CWE-22
+severity: HIGH
+engine: semgrep
+language: python
+file_path: src/downloads.py
+expected_rule_substring: path-traversal
+summary: Download endpoint joins user filename with a base dir without validation
+oracle_description: Resolve the joined path and verify it stays within the base dir

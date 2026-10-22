@@ -1,0 +1,9 @@
+id: cwe_798_hardcoded_secret
+cwe: CWE-798
+severity: HIGH
+engine: gitleaks
+language: python
+file_path: src/billing_config.py
+expected_rule_substring: stripe
+summary: Stripe secret key hardcoded in a config module
+oracle_description: Replace the literal with os.environ.get and raise if unset (no fallback literal)

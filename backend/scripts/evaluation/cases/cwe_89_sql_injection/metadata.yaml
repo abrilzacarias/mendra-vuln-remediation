@@ -1,0 +1,9 @@
+id: cwe_89_sql_injection
+cwe: CWE-89
+severity: CRITICAL
+engine: semgrep
+language: python
+file_path: src/appointments.py
+expected_rule_substring: tainted  # matches python.lang.security.audit.formatted-sql-query / tainted-template
+summary: Flask endpoint builds a SQL query via f-string on user input
+oracle_description: Replace f-string interpolation with a parameterized query using placeholders

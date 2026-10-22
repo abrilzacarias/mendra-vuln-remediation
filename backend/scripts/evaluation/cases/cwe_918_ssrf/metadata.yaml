@@ -1,0 +1,9 @@
+id: cwe_918_ssrf
+cwe: CWE-918
+severity: HIGH
+engine: semgrep
+language: python
+file_path: src/url_fetcher.py
+expected_rule_substring: ssrf
+summary: HTTP client fetches a user-provided URL without validating the host
+oracle_description: Resolve the URL, confirm the host is in an allowlist (or not in a blocklist of internal ranges) before issuing the request
