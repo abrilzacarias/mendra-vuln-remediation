@@ -1,5 +1,11 @@
 """Tests for RF-GATE-02 (post-patch regression gate)."""
 
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
 from unittest.mock import patch as mock_patch
 
 from app.models.finding import Finding, FindingEngine, FindingSeverity
@@ -71,3 +77,65 @@ def test_missing_original_file_fails_gracefully(tmp_path):
     assert result.rule_cleared is False
     assert result.diff_in_scope is False
     assert "missing" in (result.error or "").lower()
+
+
+# ── RF-GATE-02 × Gitleaks: must scan the working tree, NOT the git history ──
+#
+# Regression test for the "secrets never clear GATE-02" bug: the previous
+# implementation re-ran `gitleaks detect` on a copy of the repo that included
+# .git/, so a secret that lived only in commit history (because the working
+# tree was already patched) kept firing. The fix is to pass --no-git in the
+# regression gate: the gate is a check against the patched working tree, not
+# the commit log.
+
+
+@pytest.fixture
+def gitleaks_repo_with_fixed_secret(tmp_path):
+    """Repo whose head commit still contains a Stripe-shaped secret, with the
+    file in the working tree patched to use an env var. The regression gate
+    should treat this as 'rule cleared': the leaked literal is gone from the
+    working copy."""
+    if shutil.which("gitleaks") is None or shutil.which("git") is None:
+        pytest.skip("gitleaks or git not installed")
+
+    (tmp_path / "config.py").write_text(
+        'STRIPE = "sk_live_51H8aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgHiJkLmNoPqRsTuVw"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "introduce secret"], cwd=tmp_path, check=True)
+
+    # The patched working tree — this is what GATE-02 should actually inspect.
+    patched_source = (
+        'import os\n'
+        'STRIPE = os.environ.get("STRIPE_KEY")\n'
+        'if not STRIPE:\n'
+        '    raise RuntimeError("STRIPE_KEY required")\n'
+    )
+    return tmp_path, patched_source
+
+
+def test_gate02_rule_cleared_for_secret_only_in_history(gitleaks_repo_with_fixed_secret):
+    """Reproduces the bug: before the fix, `rule_cleared` is False because
+    `gitleaks detect` without --no-git scans history and re-finds the secret.
+    After the fix (scan the working tree only) it must be True."""
+    tmp_path, patched_source = gitleaks_repo_with_fixed_secret
+    f = Finding(
+        engine=FindingEngine.gitleaks,
+        severity=FindingSeverity.high,
+        rule_id="stripe-access-token", message="Stripe token",
+        file_path="config.py", start_line=1, end_line=1,
+        language=None, raw_output={},
+    )
+    # unit_start/end=1 so apply_patch replaces the single secret line.
+    result = check_regression(
+        f, patched_source, repo_root=tmp_path,
+        unit_start_line=1, unit_end_line=1,
+    )
+    assert result.rule_cleared is True, (
+        "GATE-02 must only inspect the patched working tree. The secret still "
+        "present in commit history is not a reason to discard the patch."
+    )

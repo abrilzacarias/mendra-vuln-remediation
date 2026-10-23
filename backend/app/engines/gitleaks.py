@@ -12,8 +12,18 @@ from app.models.finding import Finding, FindingEngine, FindingSeverity
 log = structlog.get_logger()
 
 
-def run_gitleaks(repo_path: str | Path) -> list[dict[str, Any]]:
-    """RF-SEC-01: scan current code and git history for secrets."""
+def run_gitleaks(repo_path: str | Path, scan_tree_only: bool = False) -> list[dict[str, Any]]:
+    """RF-SEC-01: scan for secrets.
+
+    scan_tree_only=False (default): include git history. Used by the initial
+    scan to catch secrets that may already be leaked in past commits.
+
+    scan_tree_only=True: scan ONLY the current filesystem (passes `--no-git`
+    to gitleaks). This is what GATE-02 needs: after a patch, we ask "does the
+    rule still fire on the patched working tree?". If we leave git history in,
+    a secret that lived in a prior commit will keep firing even though the
+    patched file no longer contains it — the patch would be unfairly discarded.
+    """
     repo_path = Path(repo_path)
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False, mode="w") as out:
@@ -28,8 +38,10 @@ def run_gitleaks(repo_path: str | Path) -> list[dict[str, Any]]:
         "--no-banner",
         "--exit-code", "0",  # we parse the report ourselves; non-zero exit = found secrets
     ]
+    if scan_tree_only:
+        cmd.append("--no-git")
 
-    log.info("gitleaks.start", path=str(repo_path))
+    log.info("gitleaks.start", path=str(repo_path), scan_tree_only=scan_tree_only)
 
     try:
         result = subprocess.run(

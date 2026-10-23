@@ -141,7 +141,11 @@ def _trivy_cleared(finding: Finding, patched_tree: Path) -> bool:
 
 
 def _gitleaks_cleared(finding: Finding, patched_tree: Path) -> bool:
-    results = gitleaks_engine.run_gitleaks(patched_tree)
+    # scan_tree_only=True: inspect the patched filesystem, not the copied
+    # .git history. Without this, a secret still present in prior commits
+    # keeps firing even though the patched file no longer contains it, and
+    # every secret patch is unfairly discarded.
+    results = gitleaks_engine.run_gitleaks(patched_tree, scan_tree_only=True)
     for r in results:
         if (
             r.get("RuleID") == finding.rule_id
