@@ -1579,3 +1579,96 @@ Ninguno sobre KPIs. Habilita el caso de uso principal (repos privados).
   passthrough de SSH, token vacío, overwrite de credenciales
   existentes, puerto preservado, strip para logs.
 - Suite backend: **215 passed, 14 skipped** (vs 206/14 antes).
+
+---
+
+## Phase 1b — ítem 12: cifrar OAuth tokens at rest
+
+### Problema detectado
+
+`User.gitlab_access_token` estaba como `String(500)` plaintext en
+Postgres. En el momento del commit del ítem 15 (clone con credentials)
+el token ya se lee de la DB para cada clone — un dump de la DB bastaba
+para que un atacante impersone a los usuarios en GitLab (full read/
+write a sus proyectos privados). Es un hallazgo P0 en cualquier
+auditoría de seguridad y el jurado lo iba a ver inmediatamente.
+
+### Alternativas consideradas
+
+1. **Vault externo (HashiCorp Vault, AWS KMS)**: lo correcto para
+   producción empresarial, overkill para una tesis self-hosted.
+2. **pgcrypto (`pgp_sym_encrypt`)**: encrypt a nivel DB. Requiere
+   configurar la extensión y pasar la llave en cada query — más
+   superficie de leak (la llave aparece en logs de Postgres).
+3. **TypeDecorator con cifrado simétrico en app** (elegida): la llave
+   solo vive en el proceso Python, nunca entra al protocolo de red
+   contra Postgres, y la DB solo ve ciphertext. Cumple el requisito
+   mínimo del threat model (DB dump sin app → inservible).
+
+### Decisión
+
+- Nuevo módulo `app/core/crypto.py` con `encrypt` / `decrypt` basados
+  en Fernet (AES-128-CBC + HMAC-SHA256 + timestamp + versioning). La
+  llave está en `settings.token_encryption_key` (env
+  `TOKEN_ENCRYPTION_KEY`). Si falta, deriva una llave desde
+  `settings.secret_key` para que tests y dev local sigan funcionando
+  — **documentado como no-apto-para-producción**.
+- `EncryptedString(TypeDecorator)` en `app/models/user.py`:
+  `process_bind_param` encripta, `process_result_value` desencripta.
+  Transparente para los call-sites de FastAPI y Celery
+  (`user.gitlab_access_token` sigue siendo un `str` plano a nivel
+  Python).
+- Función `looks_encrypted` (chequea prefix `gAAAAA` del envelope de
+  Fernet) para distinguir plaintext legacy de ciphertext en el período
+  de migración.
+- `process_bind_param` **idempotente**: si recibe un valor ya cifrado
+  (ej: ORM flush re-escribe el valor que acaba de decrypt), no
+  double-wrap.
+
+### Migración
+
+`alembic a41372d67204_encrypt_gitlab_access_tokens_at_rest`:
+
+1. Amplía la columna de `VARCHAR(500)` → `VARCHAR(1024)` (Fernet
+   agrega ~140 bytes de envelope).
+2. Backfill in-place: para cada fila cuyo token no empiece con
+   `gAAAAA`, encrypt y update.
+3. Downgrade: decrypt in-place y vuelve a `VARCHAR(500)`. Simétrico.
+
+### Costo asumido
+
+- Nueva dependencia: `cryptography==43.0.3`. Es la librería
+  canónica Python para cripto moderno; ya suele venir instalada
+  transitivamente (Semgrep la trae en Linux). Agregada explícita.
+- 10 tests nuevos (`test_crypto.py`): roundtrip, formato, tampering,
+  randomized ciphertext, TypeDecorator bind/result, legacy
+  passthrough, idempotencia, None.
+- Env var nueva `TOKEN_ENCRYPTION_KEY` que **debe** setearse en
+  producción. Fallback dev deriva de `secret_key`.
+
+### Deuda / límites conocidos
+
+- **Rotación de llave**: hoy no hay flujo de rotación. Si la llave
+  queda comprometida, el fix es: `ALTER TABLE users RENAME COLUMN
+  gitlab_access_token TO gitlab_access_token_old; <re-login flow>`
+  para forzar que todos los users renueven. Caso raro.
+- **Logs**: ya hicimos (ítem 15) que el URL autenticado nunca llegue
+  a logs. Pero el token en memoria del worker durante el clone es
+  inevitable; la mitigación es el proceso-boundary (worker aislado).
+- **Fallback dev insecure**: documentado en el docstring de
+  `_derive_dev_key`. Antes de producción hay que setear el env var.
+
+### Impacto en métricas
+
+Ninguno sobre KPIs funcionales. Cierra el único hallazgo de
+seguridad P0 que quedaba. Para Chapter V esto es la razón por la que
+el invariante "self-hosted & local" tiene algún valor real — sin esto,
+"self-hosted" solo significaba que el leak era más local.
+
+### Cómo lo verifiqué
+
+- `tests/test_crypto.py` (10 tests): todos los paths de la primitiva
+  + del TypeDecorator.
+- Migración `alembic upgrade head` sin errores sobre la DB de dev
+  (DB tenía 0 filas → nothing to backfill, pero el ALTER corrió).
+- Suite backend: **225 passed, 14 skipped** (vs 215/14 antes).
