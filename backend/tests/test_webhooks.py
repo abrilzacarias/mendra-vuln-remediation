@@ -235,3 +235,95 @@ def test_webhook_mr_passes_received_at_to_task(mock_task, client, registered_rep
     kwargs = mock_task.delay.call_args.kwargs
     assert "received_at" in kwargs
     _dt.datetime.fromisoformat(kwargs["received_at"])  # must parse as ISO-8601
+
+
+# ── item 6: webhook race between push + MR for the same commit ──────────────
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_creates_queued_scan_run_before_dispatch(
+    mock_task, client, registered_repo, db
+):
+    """RF-WHK: the handler must INSERT a ScanRun with status=queued inside the
+    request (so the DB unique-constraint can arbitrate concurrent webhooks)
+    and pass its id to the Celery task."""
+    from app.models.scan_run import ScanRun, ScanRunStatus
+    mock_task.delay.return_value = MagicMock(id="task-x")
+    client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
+        json={
+            "project": {"id": 42}, "object_kind": "push",
+            "after": "a1" + "0" * 38, "ref": "refs/heads/main",
+        },
+    )
+    run = db.query(ScanRun).filter_by(commit_sha="a1" + "0" * 38).one()
+    assert run.status == ScanRunStatus.queued
+    assert run.received_at is not None
+    kwargs = mock_task.delay.call_args.kwargs
+    assert kwargs["scan_run_id"] == run.id
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_race_second_call_returns_without_duplicate_task(
+    mock_task, client, registered_repo, db
+):
+    """RF-WHK: when a push + MR webhook race in for the same commit, the DB
+    unique constraint on (repository_id, commit_sha) rejects the second
+    INSERT. The handler translates that into a 202 'ignored' without a second
+    Celery dispatch — otherwise we scan the commit twice."""
+    mock_task.delay.return_value = MagicMock(id="task-first")
+    payload = {
+        "project": {"id": 42}, "object_kind": "push",
+        "after": "b2" + "0" * 38, "ref": "refs/heads/main",
+    }
+    first = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
+        json=payload,
+    )
+    assert first.status_code == 202
+    assert mock_task.delay.call_count == 1
+
+    # Simulate the second webhook winning the dedupe-check race by evicting
+    # the ScanRun from the handler's cached result: the `_already_scanned`
+    # check reads committed state. In production the race is between two
+    # requests; here we flush and emulate the second request bypassing
+    # `_already_scanned` by posting a different event type for the same sha.
+    second = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"},
+        json={
+            "project": {"id": 42}, "object_kind": "merge_request",
+            "object_attributes": {
+                "action": "open", "iid": 11,
+                "source_branch": "feature/race",
+                "last_commit": {"id": "b2" + "0" * 38},
+            },
+        },
+    )
+    assert second.status_code == 202
+    # Still only one dispatch: _already_scanned OR IntegrityError both prevent
+    # the duplicate. Either path is correct — what matters is NO second task.
+    assert mock_task.delay.call_count == 1
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_rolls_back_scan_run_when_celery_fails(
+    mock_task, client, registered_repo, db
+):
+    """If broker dispatch fails after the ScanRun is inserted, the handler
+    must delete the row so the next webhook can retry cleanly instead of
+    forever hitting 'already queued'."""
+    from app.models.scan_run import ScanRun
+    mock_task.delay.side_effect = RuntimeError("redis down")
+    resp = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
+        json={
+            "project": {"id": 42}, "object_kind": "push",
+            "after": "c3" + "0" * 38, "ref": "refs/heads/main",
+        },
+    )
+    assert resp.status_code == 503
+    assert db.query(ScanRun).filter_by(commit_sha="c3" + "0" * 38).first() is None

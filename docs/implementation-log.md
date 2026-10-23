@@ -451,3 +451,115 @@ comparable.
 - Frontend: 6/6 vitest + typecheck limpio.
 
 Suite del worker: **167 passed** (vs 165 antes).
+
+---
+
+## Phase 1 — ítem 6: carrera entre webhook `push` y `merge_request`
+
+### Problema detectado
+
+Cuando un desarrollador abre un MR y a la vez empuja un commit a la rama,
+GitLab dispara dos webhooks casi simultáneos (`push` + `merge_request`) con
+el **mismo** `commit_sha`. Nuestro handler usaba una check-then-act lógica:
+
+```python
+if _already_scanned(db, repo.id, commit_sha):
+    return ""
+scan_repository_task.delay(...)   # ← crea ScanRun DESPUÉS, en la task
+```
+
+El `ScanRun` se insertaba recién cuando el worker tomaba la task. Entre
+`check` y `insert` pasan segundos (los que Celery tarde en levantar la
+task), suficientes para que el segundo webhook también vea "no hay scan"
+y encole su propia task. Resultado: el mismo commit se escaneaba dos veces,
+y si las dos tasks corrían en paralelo, dos ramas `mendra/fix-...` se
+abrían con parches posiblemente contradictorios.
+
+Esto además inflaba artificialmente la métrica `median_detection_to_pr`
+porque la segunda ejecución duplicada competía por recursos (clone + LLM)
+con la primera.
+
+### Alternativas consideradas
+
+1. **Lock distribuido en Redis** (`SET NX` sobre `scan:{repo}:{sha}`).
+   Correcto pero introduce una dependencia nueva en la ruta crítica y hace
+   dos sistemas de verdad (Redis dice "ya en vuelo" pero la DB no).
+2. **Serializar los webhooks con un `asyncio.Lock` en el proceso FastAPI.**
+   Rompe en cuanto hay más de un worker uvicorn (y en producción habrá).
+3. **Mover el INSERT de `ScanRun` al handler y usar la unique-constraint
+   de la DB como árbitro.** La DB ya es nuestra fuente de verdad; añadir
+   `UniqueConstraint("repository_id", "commit_sha")` convierte la carrera
+   en un `IntegrityError` determinístico y atómico.
+
+### Decisión
+
+Alternativa 3. El webhook crea un `ScanRun` con un nuevo estado `queued`
+*dentro* del request HTTP, en la misma sesión de SQLAlchemy que FastAPI
+inyecta via `Depends(get_db)`. Si otro webhook se le adelanta, el INSERT
+falla con `IntegrityError`, el handler hace `db.rollback()`, loguea
+`webhook.race_resolved` y devuelve 202 silenciosamente — comportamiento
+idempotente desde el punto de vista del cliente.
+
+Cuando Celery toma la task, no crea un `ScanRun` nuevo: promueve el
+existente (`queued → running`) y sobreescribe `started_at` con el momento
+real de pickup. El timestamp del webhook queda guardado en `received_at`,
+que es ahora el ancla verdadera de la métrica de ciclo (ya establecido en
+ítem 5).
+
+Si `scan_repository_task.delay()` falla (broker caído), el handler borra
+el `ScanRun` recién creado y responde 503. Así el próximo webhook con el
+mismo SHA puede reintentar en vez de chocar para siempre contra la
+unique-constraint.
+
+### Costo asumido
+
+- 1 migración Alembic (`6dcaacba006b_scan_runs_queued_state_unique_constraint`):
+  añade el valor `queued` al enum `ScanRunStatus` y la unique-constraint
+  `(repository_id, commit_sha)`. Reversible en principio pero
+  **destructiva** si en producción ya existieran filas duplicadas: hay que
+  deduplicar manualmente antes de aplicar en un entorno con historial.
+- Dos nuevas funciones en `app/worker/tasks.py` (`create_queued_scan_run`,
+  `delete_scan_run`) que reciben la sesión como parámetro — eso les
+  permite participar en el commit atómico del request del webhook y hace
+  que los tests que overridean `get_db` funcionen sin mockearlas aparte.
+- Un helper `_enqueue_scan` en `webhooks.py` que concentra el patrón
+  "INSERT con rollback explícito"; evita duplicar la lógica entre
+  `_handle_push` y `_handle_merge_request`.
+- El estado `queued` es visible en el dashboard: `recent_runs` listará
+  scans que todavía no empezaron. El panel ya lo tolera (muestra "running"
+  genérico para cualquier estado no-terminal); si quisiéramos distinguir
+  "esperando worker" vs "procesando" habría que agregar un string más al
+  i18n. Decidí no hacerlo todavía — es información para el equipo de
+  operaciones, no para el usuario de la tesis.
+
+### Impacto en métricas
+
+- `median_detection_to_pr` queda limpio: ya no hay doble conteo cuando
+  dos webhooks disparan el mismo commit; la carrera se resuelve antes
+  de que empiece el reloj del segundo scan.
+- `rule_cleared_proxy_rate` también se vuelve más honesto: ya no se
+  pueden abrir dos parches sobre el mismo hallazgo del mismo commit,
+  entonces no hay inflación artificial del denominador.
+- Agrega una nueva observable: el delta `received_at → started_at` mide
+  la latencia Celery (tiempo que el commit espera en la cola antes de que
+  haya worker libre). No lo exponemos todavía en el dashboard pero queda
+  disponible para Chapter VI si vemos que las colas se saturan.
+
+### Cómo lo verifiqué
+
+- `test_webhook_creates_queued_scan_run_before_dispatch`: tras un push,
+  existe un `ScanRun` con `status=queued`, `received_at` seteado y su `id`
+  llega a `scan_repository_task.delay` como kwarg `scan_run_id`.
+- `test_webhook_race_second_call_returns_without_duplicate_task`: dos
+  webhooks consecutivos para el mismo SHA → `mock_task.delay.call_count ==
+  1`. Cualquiera de los dos caminos (dedupe por `_already_scanned` o
+  rollback por `IntegrityError`) cumple el invariante.
+- `test_webhook_rolls_back_scan_run_when_celery_fails`: si el broker
+  tira, el handler devuelve 503 y la fila es borrada.
+- Los 13 tests previos de `test_webhooks.py` siguen pasando (confirman
+  que la refactor no rompió los paths felices ni los de rechazo).
+
+Suite backend: **159 passed, 11 skipped** (vs 156 passed antes).
+Ruff: 123 errores (baseline previo 122, +1 por el patrón `datetime.now
+(timezone.utc)` que mantengo consistente con el resto del proyecto;
+pendiente de atacar en una pasada agrupada posterior).

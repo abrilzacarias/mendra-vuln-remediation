@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.telemetry import log_event
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun
-from app.worker.tasks import scan_repository_task
+from app.worker.tasks import create_queued_scan_run, delete_scan_run, scan_repository_task
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/api/v1/webhooks", tags=["webhooks"])
@@ -99,13 +100,9 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
     # Capture the moment the webhook request arrived — this is what cycle-time
     # measures from (thesis §3.4). Must happen BEFORE Celery pickup, which is
     # async and adds measurable latency.
-    received_at = datetime.now(timezone.utc).isoformat()
-
-    task = scan_repository_task.delay(
-        repository_id=repo.id,
-        repo_url=repo.url,
-        commit_sha=commit_sha,
-        branch=source_branch,
+    received_at = datetime.now(timezone.utc)
+    scan_run_id = _enqueue_scan(
+        db, repo, commit_sha, source_branch,
         triggered_by="webhook_merge_request",
         received_at=received_at,
         mr_context={
@@ -113,7 +110,7 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
             "merge_request_iid": mr_iid,
         },
     )
-    return task.id
+    return scan_run_id or ""
 
 
 def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) -> str:
@@ -131,17 +128,70 @@ def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) ->
         log.info("webhook.commit_already_scanned", commit_sha=commit_sha, branch=branch)
         return ""
 
-    received_at = datetime.now(timezone.utc).isoformat()
-
-    task = scan_repository_task.delay(
-        repository_id=repo.id,
-        repo_url=repo.url,
-        commit_sha=commit_sha,
-        branch=branch,
+    received_at = datetime.now(timezone.utc)
+    scan_run_id = _enqueue_scan(
+        db, repo, commit_sha, branch,
         triggered_by="webhook_push",
         received_at=received_at,
     )
-    return task.id
+    return scan_run_id or ""
+
+
+def _enqueue_scan(
+    db: Session,
+    repo: Repository,
+    commit_sha: str,
+    branch: str,
+    triggered_by: str,
+    received_at: datetime,
+    mr_context: dict | None = None,
+) -> str | None:
+    """Create a `queued` ScanRun and enqueue the Celery task.
+
+    Returns the scan_run_id on success. Returns None when the DB rejects the
+    insert because another webhook won the race (IntegrityError on the unique
+    constraint) — the response is idempotent: the first webhook wins, the
+    second gets a 202 without duplicate work. If Celery.delay() itself fails,
+    the half-created ScanRun is deleted so we never leave a ghost `queued`
+    row with no task behind it.
+    """
+    try:
+        scan_run_id = create_queued_scan_run(
+            db,
+            repository_id=repo.id,
+            commit_sha=commit_sha,
+            branch=branch,
+            triggered_by=triggered_by,
+            received_at=received_at,
+        )
+    except IntegrityError:
+        db.rollback()  # release the aborted transaction so the next request can use `db`
+        log.info(
+            "webhook.race_resolved",
+            commit_sha=commit_sha,
+            branch=branch,
+            resolution="another webhook already queued this commit",
+        )
+        return None
+
+    try:
+        scan_repository_task.delay(
+            repository_id=repo.id,
+            repo_url=repo.url,
+            commit_sha=commit_sha,
+            branch=branch,
+            triggered_by=triggered_by,
+            received_at=received_at.isoformat(),
+            scan_run_id=scan_run_id,
+            mr_context=mr_context,
+        )
+    except Exception as exc:
+        # Celery broker unreachable (Redis down, etc.) → roll back the row so
+        # the next webhook for this commit can create it cleanly.
+        log.error("webhook.enqueue_failed", scan_run_id=scan_run_id, error=str(exc))
+        delete_scan_run(db, scan_run_id)
+        raise HTTPException(status_code=503, detail="Could not enqueue scan task")
+    return scan_run_id
 
 
 def _already_scanned(db: Session, repository_id: str, commit_sha: str) -> bool:

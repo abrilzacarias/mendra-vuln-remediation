@@ -41,6 +41,7 @@ def scan_repository_task(
     branch: str,
     triggered_by: str = "manual",
     received_at: str | None = None,
+    scan_run_id: str | None = None,
     mr_context: dict | None = None,
 ) -> dict:
     """Clone repo at commit_sha, run all three engines in parallel, persist findings.
@@ -49,11 +50,18 @@ def scan_repository_task(
     received_at: ISO-8601 timestamp captured by the webhook handler before
     enqueue. Used as the cycle-time anchor (thesis §3.4); if omitted (manual
     triggers, backfills), the ScanRun's started_at is used instead.
+    scan_run_id: optional pre-existing ScanRun created by the webhook (item 6).
+    When provided, the task promotes it from `queued` to `running`. When
+    omitted (manual triggers, legacy callers, tests), it creates a new one
+    inline — preserves backward compatibility.
     """
 
-    scan_run_id = _create_scan_run(
-        repository_id, commit_sha, branch, triggered_by, received_at=received_at,
-    )
+    if scan_run_id is not None:
+        _start_queued_scan_run(scan_run_id)
+    else:
+        scan_run_id = _create_scan_run(
+            repository_id, commit_sha, branch, triggered_by, received_at=received_at,
+        )
 
     tmpdir = tempfile.mkdtemp(prefix="mendra_scan_")
     try:
@@ -726,6 +734,75 @@ def _parse_iso(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def create_queued_scan_run(
+    session,
+    repository_id: str,
+    commit_sha: str,
+    branch: str,
+    triggered_by: str,
+    received_at: datetime,
+) -> str:
+    """RF-WHK: create a `queued` ScanRun from inside the webhook handler.
+
+    Takes the request-scoped SQLAlchemy session (FastAPI's `Depends(get_db)`
+    rather than opening its own, so tests that override `get_db` see the
+    insert and so the webhook's DB operations all commit atomically together.
+
+    This is the pre-task half of the lifecycle introduced by item 6. The
+    webhook creates the row (with received_at captured BEFORE Celery pickup),
+    and `scan_repository_task` later promotes it to `running`. The DB-level
+    UniqueConstraint on (repository_id, commit_sha) raises IntegrityError if
+    a second webhook races in with the same commit — the caller catches it
+    and returns "already queued" idempotently.
+    """
+    scan_run = ScanRun(
+        repository_id=repository_id,
+        commit_sha=commit_sha,
+        branch=branch,
+        triggered_by=triggered_by,
+        status=ScanRunStatus.queued,
+        received_at=received_at,
+        # started_at defaults to utcnow at insert time; it is overwritten
+        # with the real pickup moment in _start_queued_scan_run below.
+    )
+    session.add(scan_run)
+    session.flush()
+    scan_run_id = scan_run.id
+    log_event(session, "scan_run", scan_run_id, "scan_queued", {
+        "commit_sha": commit_sha, "branch": branch, "triggered_by": triggered_by,
+        "received_at": received_at.isoformat(),
+    })
+    session.commit()
+    return scan_run_id
+
+
+def delete_scan_run(session, scan_run_id: str) -> None:
+    """Rollback helper: if Celery.delay() fails AFTER create_queued_scan_run,
+    the webhook calls this to avoid leaving a ghost `queued` row forever."""
+    sr = session.get(ScanRun, scan_run_id)
+    if sr is not None:
+        session.delete(sr)
+        session.commit()
+
+
+def _start_queued_scan_run(scan_run_id: str) -> None:
+    """Called by the task when it picks up a webhook-created ScanRun. Promotes
+    queued → running and stamps started_at with the real pickup moment."""
+    with get_session() as session:
+        sr = session.get(ScanRun, scan_run_id)
+        if sr is None:
+            # Shouldn't happen in practice (we just created it), but guard
+            # against a race with delete_scan_run from a rolled-back webhook.
+            raise RuntimeError(f"ScanRun {scan_run_id} not found when starting")
+        sr.status = ScanRunStatus.running
+        sr.started_at = datetime.now(timezone.utc)
+        log_event(session, "scan_run", scan_run_id, "scan_started", {
+            "commit_sha": sr.commit_sha, "branch": sr.branch,
+            "triggered_by": sr.triggered_by,
+        })
+        session.commit()
 
 
 def _clone(repo_url: str, target_dir: str, commit_sha: str) -> None:
