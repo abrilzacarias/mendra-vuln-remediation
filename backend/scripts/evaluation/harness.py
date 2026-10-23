@@ -42,6 +42,7 @@ from app.engines import gitleaks as gitleaks_engine  # noqa: E402
 from app.engines import semgrep as semgrep_engine  # noqa: E402
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.remediation.context import apply_patch, extract_target_unit
+from app.remediation.few_shot import few_shot_block as _few_shot_block  # shared with worker
 from app.remediation.llm import propose_patch
 from app.remediation.redact import redact_secrets_for_llm
 from app.remediation.regression import check_regression
@@ -307,44 +308,6 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
 
     result.elapsed_seconds = round(time.time() - t0, 2)
     return result
-
-
-def _few_shot_block(n: int) -> str:
-    """Return a block of worked examples to append to the user prompt. We ship a
-    minimal library here; later we can source these from CVEfixes."""
-    if n <= 0:
-        return ""
-    examples = [
-        (
-            "CWE-89 — SQL injection\n"
-            "Before:\n"
-            "    cur.execute(f\"SELECT * FROM users WHERE id = '{user_id}'\")\n"
-            "After:\n"
-            "    cur.execute(\"SELECT * FROM users WHERE id = ?\", (user_id,))\n"
-        ),
-        (
-            "CWE-22 — Path traversal\n"
-            "Before:\n"
-            "    path = os.path.join(BASE, filename)\n"
-            "    return open(path).read()\n"
-            "After:\n"
-            "    base = os.path.realpath(BASE)\n"
-            "    target = os.path.realpath(os.path.join(base, filename))\n"
-            "    if not target.startswith(base + os.sep):\n"
-            "        raise ValueError('path escapes base')\n"
-            "    return open(target).read()\n"
-        ),
-        (
-            "CWE-798 — Hardcoded secret\n"
-            "Before:\n"
-            "    API_KEY = \"sk_live_abcdef...\"\n"
-            "After:\n"
-            "    API_KEY = os.environ.get(\"API_KEY\")\n"
-            "    if not API_KEY:\n"
-            "        raise RuntimeError(\"API_KEY env var is required\")\n"
-        ),
-    ]
-    return "\n---\n".join(examples[:n])
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────

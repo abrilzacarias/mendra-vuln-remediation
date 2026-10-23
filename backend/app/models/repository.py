@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, String
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, new_uuid
@@ -39,6 +39,18 @@ class Configuration(Base, TimestampMixin):
     # instead of being shadowed by the model default.
     confidence_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_language: Mapped[str] = mapped_column(String(50), default="english")
+    # Chapter VI ablation variable: number of worked examples prepended to
+    # the user prompt. 0 = baseline, higher = more guidance for the model.
+    # Default 1 is the ablation winner from the Inc 6 sweep; the per-repo
+    # column lets a cautious operator pin a higher value for critical repos.
+    few_shot_count: Mapped[int] = mapped_column(Integer, default=1)
+    # Chapter VI ablation variable: override the global `settings.llm_model`
+    # for this specific repo. NULL = use the global default (production
+    # policy). Non-null = a repo-level choice (e.g. "my repo is critical, use
+    # the 14b model for better precision"). Validated against models actually
+    # pulled on the Ollama host at inference time; invalid values fall back
+    # to the global default with a warning.
+    model_override: Mapped[str | None] = mapped_column(String(100), nullable=True)
     exclusion_paths: Mapped[list] = mapped_column(JSON, default=list)
     excluded_rules: Mapped[list] = mapped_column(JSON, default=list)
 

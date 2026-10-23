@@ -413,6 +413,110 @@ def test_configuration_output_language_is_forwarded_to_llm(seeded, session_facto
     )
 
 
+def test_configuration_few_shot_count_is_forwarded_to_llm(seeded, session_factory):
+    """Chapter VI tier-1 variable: a repo-level `few_shot_count` must reach
+    propose_patch as a `few_shot_examples` string of that many examples."""
+    from app.remediation.few_shot import few_shot_block
+    sess = session_factory()
+    cfg = sess.query(Configuration).first()
+    cfg.few_shot_count = 3
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    kwargs = mock_llm.call_args.kwargs
+    assert kwargs.get("few_shot_examples") == few_shot_block(3)
+    # The block for n=3 differs from n=1 (we assert a lower bound on separator count)
+    assert kwargs["few_shot_examples"].count("---") >= 2
+
+
+def test_configuration_model_override_is_forwarded_to_llm(seeded, session_factory):
+    """Chapter VI tier-1 variable: a repo-level `model_override` picks a
+    specific Ollama model for that repo's inference."""
+    sess = session_factory()
+    cfg = sess.query(Configuration).first()
+    cfg.model_override = "qwen2.5-coder:14b"
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    assert mock_llm.call_args.kwargs.get("model") == "qwen2.5-coder:14b"
+
+
+def test_null_model_override_falls_back_to_global_default(seeded, session_factory):
+    """`model_override=None` must forward `model=None` so propose_patch picks
+    the global setting. Previously-set rows migrate as NULL."""
+    sess = session_factory()
+    cfg = sess.query(Configuration).first()
+    cfg.model_override = None
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    # None = use global settings.llm_model (propose_patch handles the fallback)
+    assert mock_llm.call_args.kwargs.get("model") is None
+
+
 def test_output_language_defaults_to_english_without_config(session_factory, tmp_path, engine):
     """A fresh repo without a Configuration row still has a language — english."""
     # Rebuild from scratch (no Configuration this time)
