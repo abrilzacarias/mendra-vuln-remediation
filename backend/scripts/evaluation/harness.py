@@ -43,6 +43,7 @@ from app.engines import semgrep as semgrep_engine  # noqa: E402
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.remediation.context import apply_patch, extract_target_unit
 from app.remediation.llm import propose_patch
+from app.remediation.redact import redact_secrets_for_llm
 from app.remediation.regression import check_regression
 from app.remediation.validator import validate_patch
 
@@ -65,6 +66,10 @@ class CaseResult:
     scope_ok: bool | None = None
     tests_pass: bool | None = None
     test_output: str = ""
+    # Captured from Ollama's prompt_eval_count (RF-LLM-01 item 9) so Chapter VI
+    # can correlate context-window usage with outcome. None for abstentions
+    # that short-circuited before an LLM call completed.
+    prompt_tokens: int | None = None
     error: str | None = None
     elapsed_seconds: float = 0.0
     stages: dict = field(default_factory=dict)  # per-stage timings
@@ -226,10 +231,16 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
         result.stages["context"] = round(time.time() - stage_t, 2)
         stage_t = time.time()
 
+        # Parity with production (worker/tasks.py:_remediate_findings): the
+        # secret literal is replaced with "<REDACTED:rule_id>" before the LLM
+        # ever sees it. Without this, the CWE-798 case shows an inflated fix
+        # rate for the harness vs. production — invalidating Chapter VI.
+        prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+
         try:
             patch = propose_patch(
                 finding,
-                unit.text,
+                prompt_unit,
                 few_shot_examples=_few_shot_block(config.get("few_shot", 0)),
                 output_language=config.get("output_language", "english"),
                 model=config.get("model"),
@@ -238,6 +249,7 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
                         "temperature": config.get("temperature"),
                         "top_p": config.get("top_p"),
                         "num_ctx": config.get("num_ctx"),
+                        "seed": config.get("seed"),
                     }.items() if v is not None
                 } or None,
             )
@@ -250,12 +262,14 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
 
         result.patch_proposed = patch.can_fix
         result.patch_confidence = patch.confidence
+        result.prompt_tokens = patch.prompt_tokens
         if not patch.can_fix:
             # Honest abstention — pipeline worked but model declined
             result.elapsed_seconds = time.time() - t0
             return result
 
-        # 3. VAL-01
+        # 3. VAL-01 — pass fixed_code directly; validate_patch splices into a
+        # scratch copy internally, the disk work_dir stays unmodified here.
         validation = validate_patch(
             finding, patch.fixed_code, work_dir,
             unit_start_line=unit.start_line, unit_end_line=unit.end_line,
@@ -264,13 +278,12 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
         result.stages["val01"] = round(time.time() - stage_t, 2)
         stage_t = time.time()
 
-        # Apply the splice so the regression + pytest see the patched code
-        file_path = work_dir / case["file_path"]
-        original = file_path.read_text(encoding="utf-8")
-        patched_source = apply_patch(original, patch.fixed_code, unit.start_line, unit.end_line)
-        file_path.write_text(patched_source, encoding="utf-8")
-
-        # 4. GATE-02
+        # 4. GATE-02 — ALSO uses an internal scratch copy. CRITICAL: it reads
+        # the ORIGINAL file from work_dir and applies the patch itself; writing
+        # the patched content to disk BEFORE this call used to cause a
+        # double-splice (apply_patch on an already-patched file), which
+        # corrupted the regression result and systematically underreported
+        # `rule_cleared` for any patch that changed line count.
         regression = check_regression(
             finding, patch.fixed_code, work_dir,
             unit_start_line=unit.start_line, unit_end_line=unit.end_line,
@@ -280,7 +293,13 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
         result.stages["gate02"] = round(time.time() - stage_t, 2)
         stage_t = time.time()
 
-        # 5. functional test
+        # 5. functional test — now safe to splice to disk because the previous
+        # two gates have already consumed the unmodified work_dir.
+        file_path = work_dir / case["file_path"]
+        original = file_path.read_text(encoding="utf-8")
+        patched_source = apply_patch(original, patch.fixed_code, unit.start_line, unit.end_line)
+        file_path.write_text(patched_source, encoding="utf-8")
+
         passed, output = _run_pytest(work_dir, case)
         result.tests_pass = passed
         result.test_output = output

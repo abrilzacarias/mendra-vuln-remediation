@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     llm_model: str = "qwen2.5-coder:7b-instruct-q8_0"
     llm_num_ctx: int = 8192
     llm_timeout_seconds: int = 300
+    # Fixed seed for sampling determinism (temperature=0 is only a necessary
+    # condition — Qwen+Ollama can still produce different top-logits ties
+    # across runs without a seed). Set this canonically so Chapter VI numbers
+    # are reproducible on re-run; the eval harness can override per-config.
+    llm_seed: int = 42
 
     log_level: str = "INFO"
 

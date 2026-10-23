@@ -204,6 +204,9 @@ def _call_ollama(
         "temperature": 0,
         "top_p": 0.1,
         "num_ctx": settings.llm_num_ctx,
+        # Fixed seed for reproducibility (bug D fix). The eval harness can
+        # override to measure sampling variance across seeds.
+        "seed": settings.llm_seed,
     }
     if options_override:
         options.update(options_override)
