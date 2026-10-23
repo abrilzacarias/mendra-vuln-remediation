@@ -1496,3 +1496,86 @@ Explícitamente **NO** incluidos: `requests`, `cryptography`, `boto3`,
   - Hunk mixto (import + código) sigue siendo rechazado.
   - Lenguaje sin whitelist no obtiene excepciones.
 - Suite backend: **206 passed, 14 skipped** (vs 189/14 antes).
+
+---
+
+## Phase 1b — ítem 15: clonar repos privados con OAuth token
+
+### Problema detectado
+
+`backend/app/worker/tasks.py:_clone`:
+
+```python
+def _clone(repo_url: str, target_dir: str, commit_sha: str) -> None:
+    repo = git.Repo.clone_from(repo_url, target_dir, no_single_branch=True)
+```
+
+Hoy clona el repo directamente sin credenciales. Para repos públicos
+funciona; para **repos privados de GitLab (el 90% del caso real)** el
+clone falla con 403/401 y el scan muere en el primer paso. Es un
+bloqueador funcional — sin este fix no se puede demostrar Mendra
+sobre nada que no sea un fork público.
+
+### Decisión
+
+Inyectar el `User.gitlab_access_token` del usuario que registró el repo
+en el URL del clone, usando el formato de GitLab:
+
+```
+https://oauth2:<access_token>@gitlab.example.com/org/repo.git
+```
+
+El token se extrae por el join `user_repositories` → `users`, ordenado
+por `last_login_at` descendiente (usamos la credencial del usuario más
+activo). Si no hay user linkeado (edge case: repo creado out-of-band),
+se intenta clone sin credenciales → funciona solo para repos públicos.
+
+### Alternativas consideradas
+
+1. **Pasar el token por kwargs del task Celery**: expone el token en el
+   payload de Redis — otra superficie para proteger. Rechazada.
+2. **Service account global en env var**: perdemos trazabilidad "quién
+   escaneó qué". Rechazada.
+3. **Clone shallow con SSH keys**: requiere setup fuera de la UI de
+   Mendra; rompe la promesa "login con GitLab y listo". Rechazada.
+4. **Lookup del token en el worker al momento del clone** (elegida):
+   el token nunca se persiste en Redis/Celery, solo vive en RAM del
+   worker durante la operación de clone.
+
+### Seguridad
+
+**Logging del URL**: `git.Repo.clone_from` no loguea el URL, pero
+nosotros sí (`log.info("git.clone", url=...)`). Nunca logueamos el URL
+autenticado — llamamos `strip_credentials(url)` antes de loguear. El
+helper devuelve `https://gitlab.example.com/org/repo.git` incluso si
+le pasás el URL con el token embebido.
+
+**Deuda — token en texto plano en DB**: este fix **lee** el token
+desde `User.gitlab_access_token`, que hoy está sin cifrar. El ítem 12
+(encriptación at-rest) va justo después y refactoriza el acceso para
+descifrar — este cambio queda compatible con esa refactor sin tocar
+los call-sites.
+
+### Costo asumido
+
+- `app/vcs/clone_url.py` nuevo (~40 líneas): `with_oauth_token(url,
+  token)` + `strip_credentials(url)` para logs seguros.
+- `_clone` en `tasks.py` toma un `repository_id` opcional; cuando viene,
+  busca el token del user vía `_lookup_clone_token` y arma el URL
+  autenticado. Si no hay token (repo público / sin user), cae al
+  comportamiento anterior.
+- `publish_single_patch_task` también usa el helper (el clone de
+  publicación hace la misma operación).
+- 9 tests nuevos en `test_clone_url.py`.
+- Sin migración.
+
+### Impacto en métricas
+
+Ninguno sobre KPIs. Habilita el caso de uso principal (repos privados).
+
+### Cómo lo verifiqué
+
+- `tests/test_clone_url.py` (9 tests): inyección en HTTPS/HTTP,
+  passthrough de SSH, token vacío, overwrite de credenciales
+  existentes, puerto preservado, strip para logs.
+- Suite backend: **215 passed, 14 skipped** (vs 206/14 antes).

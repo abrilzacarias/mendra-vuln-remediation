@@ -65,7 +65,7 @@ def scan_repository_task(
 
     tmpdir = tempfile.mkdtemp(prefix="mendra_scan_")
     try:
-        _clone(repo_url, tmpdir, commit_sha)
+        _clone(repo_url, tmpdir, commit_sha, repository_id=repository_id)
         results = _run_engines_parallel(tmpdir)
         counts = _persist_all(scan_run_id, repository_id, results, repo_path=tmpdir)
 
@@ -810,6 +810,7 @@ def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = N
         base_branch = scan_run.branch
         is_sca = finding.engine == FindingEngine.trivy
         repo_url = repo.url
+        repo_id_for_token = repo.id
         commit_sha = scan_run.commit_sha
         # The repo isn't on disk anymore; re-clone shallowly at the scan commit
         # so we can splice `fixed_code` back into the real file content before
@@ -826,10 +827,16 @@ def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = N
         return {"opened": 0}
     project_id = m.group(1)
 
+    from app.vcs.clone_url import strip_credentials, with_oauth_token
+
     client = GitLabClient()
     tmpdir = tempfile.mkdtemp(prefix="mendra-publish-")
     try:
-        git.Repo.clone_from(repo_url, tmpdir, depth=1, branch=base_branch)
+        token = _lookup_clone_token(repo_id_for_token)
+        auth_url = with_oauth_token(repo_url, token) if token else repo_url
+        log.info("git.clone", url=strip_credentials(auth_url),
+                 commit=commit_sha, authenticated=bool(token))
+        git.Repo.clone_from(auth_url, tmpdir, depth=1, branch=base_branch)
         try:
             git.Repo(tmpdir).git.checkout(commit_sha)
         except Exception:
@@ -1019,10 +1026,45 @@ def _start_queued_scan_run(scan_run_id: str) -> None:
         session.commit()
 
 
-def _clone(repo_url: str, target_dir: str, commit_sha: str) -> None:
-    log.info("git.clone", url=repo_url, commit=commit_sha)
-    repo = git.Repo.clone_from(repo_url, target_dir, no_single_branch=True)
+def _clone(repo_url: str, target_dir: str, commit_sha: str,
+           repository_id: str | None = None) -> None:
+    """Clone a repo. For private GitLab repos, injects a user's OAuth token
+    into the URL (`oauth2:<token>@host`) so the clone can authenticate.
+
+    The token is pulled from the first user that registered this Repository
+    (the `user_repositories` join). Public repos still work when no user is
+    linked — we just clone without credentials.
+
+    Never logs the authenticated URL — only the sanitized version.
+    """
+    from app.vcs.clone_url import strip_credentials, with_oauth_token
+
+    token = _lookup_clone_token(repository_id) if repository_id else None
+    auth_url = with_oauth_token(repo_url, token) if token else repo_url
+    log.info("git.clone", url=strip_credentials(auth_url), commit=commit_sha,
+             authenticated=bool(token))
+    repo = git.Repo.clone_from(auth_url, target_dir, no_single_branch=True)
     repo.git.checkout(commit_sha)
+
+
+def _lookup_clone_token(repository_id: str) -> str | None:
+    """Return the GitLab access token of a user authorized to clone this repo.
+
+    Picks the most recently logged-in user that registered the repo; falls
+    back to any linked user. Returns None if no user is linked yet (which
+    means the repo was created out-of-band — only public clones will work)."""
+    from sqlalchemy import select
+    from app.models.user import User, user_repositories
+
+    with get_session() as session:
+        row = session.execute(
+            select(User.gitlab_access_token)
+            .join(user_repositories, user_repositories.c.user_id == User.id)
+            .where(user_repositories.c.repository_id == repository_id)
+            .order_by(User.last_login_at.desc().nulls_last())
+            .limit(1)
+        ).first()
+        return row[0] if row else None
 
 
 def _complete_scan_run(scan_run_id: str, finding_count: int) -> None:
