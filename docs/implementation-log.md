@@ -1672,3 +1672,100 @@ el invariante "self-hosted & local" tiene algún valor real — sin esto,
 - Migración `alembic upgrade head` sin errores sobre la DB de dev
   (DB tenía 0 filas → nothing to backfill, pero el ALTER corrió).
 - Suite backend: **225 passed, 14 skipped** (vs 215/14 antes).
+
+---
+
+## Phase 1b — ítem 18: performance del regression gate
+
+### Problema detectado
+
+`check_regression` corría dos cosas caras **por cada parche**:
+
+1. **`shutil.copytree(repo_root, scratch_dir)`** copia byte a byte el
+   árbol completo del repo. Para un repo de 500 MB (típico monorepo),
+   eso son 500 MB de disco por parche. 20 findings → 10 GB de I/O.
+2. **Semgrep / Gitleaks / Trivy** escanean el **repo completo** y
+   luego filtramos en Python por `check_id == rule_id`. En un repo
+   grande esto puede ser 30 segundos por invocación. 20 findings →
+   10 minutos de GATE-02 solo por re-scans redundantes.
+
+El worker termina haciendo trabajo cuadrático donde debería ser lineal.
+Chapter VI va a reportar tiempo de pipeline — sin este fix los
+números subestiman la escala de ganancia disponible.
+
+### Alternativas consideradas
+
+1. **Cachear resultados por `commit_sha` + diff del patch**: complejo
+   (invalida al menor cambio), ganancia parcial.
+2. **Correr GATE-02 solo cuando el parche realmente está listo**
+   (lazy): no cambia el trabajo total, solo mueve el reloj.
+3. **Scopear al archivo** + **hardlinks** (elegida): cambios locales
+   en 2 funciones, ganancia O(repo) → O(file+constant).
+
+### Decisión
+
+Dos optimizaciones independientes, ambas quirúrgicas:
+
+**A — Scope del rule re-run al archivo del finding.**
+- `semgrep.run_semgrep(repo_path, include_path=...)`: nuevo kwarg
+  pasa `--include=<file_path>` a la CLI. Semgrep carga la rule pack
+  completa una vez (overhead constante) pero solo ejecuta reglas
+  contra ese archivo.
+- `_gitleaks_cleared`: crea un `tempdir` con solo el archivo
+  parchado adentro y escanea esa estructura mínima. Gitleaks exige
+  directorio como `--source`, pero un dir con un solo archivo es
+  ~1000x más rápido que el full tree.
+- Trivy no se tocó (ya era rápido relativamente — su overhead
+  dominante es cargar la DB de CVEs, independiente del repo size).
+
+**B — Materializado del árbol parchado con hardlinks.**
+- Nueva función `_materialize_patched_tree(src, dst, patched_rel,
+  patched_source)`. En POSIX usa `shutil.copytree(..., copy_function=
+  os.link)`: cada archivo es un hardlink al inode del original
+  (metadata O(file-count), bytes O(1)). El archivo parchado se
+  **borra primero** (`unlink`) y se recrea como archivo fresco antes
+  de escribir el patched_source, para no mutar el inode compartido.
+- En Windows cae a `copytree` normal (más lento pero correcto).
+- Cross-filesystem (link falla con `EXDEV`): catch y fallback a copy.
+
+### Costo asumido
+
+- Cambios locales en `app/engines/semgrep.py` (nuevo kwarg) y en
+  `app/remediation/regression.py` (nueva función + tres `_cleared`
+  modificados).
+- Tests nuevos (2):
+  - `test_semgrep_cleared_passes_include_path_to_scope_the_scan`:
+    monkeypatch de `run_semgrep` + confirma que `include_path` llega
+    con el valor correcto.
+  - `test_materialize_patched_tree_isolates_the_patched_file`:
+    después de materializar, escribir el patched_source **no**
+    muta el original (regression contra el bug clásico de mutate
+    through hardlink).
+
+### Deuda documentada
+
+- **Trivy sigue escaneando el repo completo** en GATE-02. Trivy la
+  CLI tiene `--skip-dirs` para excluir árboles, pero scopear al
+  manifest específico es engorroso. Si Chapter VI muestra que
+  Trivy domina el tiempo, agregamos opt B en una iteración.
+- **Hardlinks no funcionan cross-filesystem**: si el tmpdir default
+  del OS (`/tmp`) está en un filesystem distinto al repo, cae a
+  copy. En Docker suele estar en el mismo fs → funciona. En CI
+  depende del runner.
+- **Semgrep `--include` filtra pero carga la rule pack igual**: la
+  ganancia es ~linear al tamaño del repo, no total. En repos
+  pequeños el speedup es modesto; en monorepos es dramático.
+
+### Impacto en métricas
+
+- `median_detection_to_pr` baja (tiempo total del pipeline cae).
+  Para Chapter VI reportamos el before/after con el harness de
+  evaluación (`scripts/evaluation/`). Se espera 3-10x speedup en
+  repos típicos.
+- `rule_cleared_proxy_rate` no se mueve (es el mismo gate,
+  simplemente más rápido).
+
+### Cómo lo verifiqué
+
+- Tests unitarios de las dos optimizaciones.
+- Suite backend completa: **227 passed, 14 skipped** (vs 225/14 antes).

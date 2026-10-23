@@ -130,6 +130,63 @@ def test_out_of_scope_code_change_still_rejected_even_near_stdlib_imports():
     assert len(oos) >= 1
 
 
+# ── ítem 18: perf — scoped rule re-run + hardlink tree ─────────────────────
+
+
+def test_semgrep_cleared_passes_include_path_to_scope_the_scan(tmp_path, monkeypatch):
+    """GATE-02 should call Semgrep with --include=<finding file> so a repo
+    with 10k files becomes a 1-file scan per patch."""
+    from app.remediation.regression import _semgrep_cleared, _materialize_patched_tree
+    from app.engines import semgrep as semgrep_engine
+    from app.models.finding import Finding, FindingEngine, FindingSeverity
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("def ok(): pass\n")
+    (tmp_path / "other.py").write_text("print('untouched')\n")
+
+    f = Finding(
+        engine=FindingEngine.semgrep, severity=FindingSeverity.high,
+        rule_id="python.lang.security.audit.formatted-sql",
+        message="x", file_path="src/app.py", start_line=1, end_line=1,
+        language="python", raw_output={},
+    )
+    captured = {}
+
+    def _spy(repo_path, include_path=None):
+        captured["path"] = str(repo_path)
+        captured["include_path"] = include_path
+        return []
+
+    monkeypatch.setattr(semgrep_engine, "run_semgrep", _spy)
+    _semgrep_cleared(f, tmp_path)
+
+    assert captured["include_path"] == "src/app.py", (
+        f"expected include_path='src/app.py', got {captured['include_path']!r} "
+        "— without this the regression gate re-scans the full repo per patch"
+    )
+
+
+def test_materialize_patched_tree_isolates_the_patched_file(tmp_path):
+    """Even on POSIX hardlinks, writing the patched file must NOT mutate the
+    original. We rely on this invariant for correctness — a bug here would
+    silently alter the clone the LLM already saw."""
+    from app.remediation.regression import _materialize_patched_tree
+
+    src = tmp_path / "orig"
+    src.mkdir()
+    (src / "app.py").write_text("ORIGINAL\n")
+    (src / "unchanged.py").write_text("stays\n")
+
+    dst = tmp_path / "patched"
+    _materialize_patched_tree(src, dst, "app.py", "PATCHED\n")
+
+    assert (dst / "app.py").read_text() == "PATCHED\n"
+    assert (src / "app.py").read_text() == "ORIGINAL\n", \
+        "materialize_patched_tree must not mutate the original repo"
+    # The untouched file reflects the original (either via hardlink or copy)
+    assert (dst / "unchanged.py").read_text() == "stays\n"
+
+
 def test_unknown_language_does_not_grant_stdlib_exception():
     """For languages we don't have a whitelist for (Ruby, Go, …), the strict
     scope check applies — no exceptions."""
