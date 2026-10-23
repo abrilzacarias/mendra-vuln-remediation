@@ -978,3 +978,98 @@ gates no debe impedir reintentos; si el bug sigue, dale otra chance.
 - Suite backend: **176 passed, 14 skipped** (vs 167/14 antes).
 - Ruff: 133 errores (vs 127 antes del ítem — +6 por imports locales
   circulares defensivos en los engines; no significativo).
+
+---
+
+## Phase 1 — ítem 8: `confidence_threshold` canónico (0.85 en lugar de 0.7)
+
+### Problema detectado
+
+Dos lugares declaraban el threshold de auto-publicación con valores
+distintos:
+
+- `backend/app/models/repository.py:36` — `Configuration.confidence_threshold:
+  Mapped[float] = mapped_column(Float, default=0.7)` (el valor que
+  SQLAlchemy inserta cuando no se pasa explícitamente).
+- `backend/app/remediation/decision.py:35` — `DEFAULT_AUTO_CONFIDENCE = 0.85`
+  (el valor canónico que la tesis documenta en §3.5).
+
+El uso en `decide`:
+
+```python
+auto_threshold = (config.confidence_threshold if config else None) or DEFAULT_AUTO_CONFIDENCE
+```
+
+Como la columna nunca era NULL (default=0.7 del modelo), el fallback a
+0.85 **nunca disparaba** en la práctica. Toda `Configuration` recién
+creada arrancaba con 0.7 silenciosamente. El resultado: la tesis
+afirma que auto-publicamos a partir de 0.85 pero el sistema en vivo
+auto-publica a partir de 0.7 — una diferencia significativa, un
+parche con `confidence=0.75` iba a auto-publish cuando debería ir a
+human_review.
+
+### Alternativas consideradas
+
+1. **Cambiar `default=0.7` → `default=0.85` en el modelo.** Lo más
+   simple, pero mantiene el valor duplicado en dos lugares; el
+   próximo cambio de thesis volvería a arriesgar que uno quede
+   desactualizado respecto del otro.
+2. **Hacer la columna NULLable y resolver el fallback explícitamente
+   en `decide`.** Un solo lugar de verdad (`DEFAULT_AUTO_CONFIDENCE` en
+   `decision.py`); la Configuration solo lleva **overrides**
+   explícitos. Más honesto con la semántica real.
+3. **Mover el default a un setting global y leer con `settings.confidence_threshold`.**
+   Reasonable pero añade una indirección más; `decision.py` ya es el
+   lugar natural para constantes de la matriz.
+
+### Decisión
+
+Opción 2. La columna pasa a `Mapped[float | None]` con `nullable=True`.
+`decide` resuelve así:
+
+```python
+override = config.confidence_threshold if config else None
+auto_threshold = override if override else DEFAULT_AUTO_CONFIDENCE
+```
+
+En la migración, los rows existentes con el viejo default silencioso
+(`= 0.7`) se setean a NULL — el admin pierde la "selección" pero gana
+el valor canónico. Cualquier otro valor (0.9, 0.65, lo que sea) se
+preserva como selección deliberada.
+
+### Costo asumido
+
+- 1 migración Alembic (`dbaf8f954591_confidence_threshold_nullable`):
+  altera la columna + UPDATE condicional que resetea solo los 0.7.
+- Modelo: cambio de tipo del campo (sin romper serializers; el
+  endpoint `/configurations` ya aceptaba float opcional).
+- Test nuevo: inserta una Configuration con threshold=None y confirma
+  que valores en el rango (0.7, 0.85) van a `human_review`, no a
+  `auto_publish`.
+
+### Deuda documentada
+
+- El frontend tiene un slider que exponía `confidence_threshold` como
+  requerido. Hoy sigue siendo requerido en el UI (si querés override,
+  elegís un número), pero el backend ya acepta null. En una iteración
+  futura podríamos agregar un checkbox "usar valor canónico (0.85)"
+  que setee el campo a NULL.
+
+### Impacto en métricas
+
+- Antes del fix, parches con `0.70 ≤ confidence < 0.85` iban a
+  `auto_publish`. Después, van a `needs_review`. El KPI
+  `rule_cleared_proxy_rate` no se mueve (el gate es el mismo), pero
+  `median_detection_to_pr` puede subir ligeramente porque algunos
+  parches ahora requieren click humano. Chapter VI tiene que
+  reportar la fecha de corte: números pre-fix son "con threshold 0.7
+  implícito", números post-fix son "con 0.85 canónico".
+
+### Cómo lo verifiqué
+
+- `test_null_config_threshold_falls_back_to_canonical_default`:
+  Configuration con threshold=None → confidence=0.80 va a
+  `human_review` (confirma fallback a 0.85, no a 0.7).
+- `test_per_repo_threshold_overrides_default`: sigue pasando — un
+  override explícito (0.95) sigue tomando precedencia.
+- Suite backend: **177 passed, 14 skipped** (+1 test).

@@ -78,6 +78,22 @@ def test_default_threshold_when_no_config():
     assert r.decision == Decision.auto_publish
 
 
+def test_null_config_threshold_falls_back_to_canonical_default():
+    """Regression: previously `Configuration.confidence_threshold` had a
+    silent default of 0.7, which shadowed the canonical thesis value of 0.85.
+    After the fix the column is nullable and `None` falls back explicitly."""
+    cfg = Configuration(
+        severity_threshold="LOW", confidence_threshold=None,
+        exclusion_paths=[], excluded_rules=[],
+    )
+    # 0.80 is above the WRONG default (0.7) but BELOW the canonical 0.85.
+    # Confirms the fallback resolved to 0.85, not 0.7.
+    r = decide(0.80, _ok_validation(), _ok_regression(), config=cfg)
+    assert r.decision == Decision.human_review
+    r = decide(DEFAULT_AUTO_CONFIDENCE + 0.01, _ok_validation(), _ok_regression(), config=cfg)
+    assert r.decision == Decision.auto_publish
+
+
 # ── reasons are populated ─────────────────────────────────────────────────
 
 
