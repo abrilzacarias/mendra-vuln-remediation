@@ -77,11 +77,19 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
     if total == 0:
         return _empty_kpis()
 
-    syntactic_pass = sum(1 for p in patches if p.val01_compiles)
-    rule_cleared = sum(1 for p in patches if p.gate02_rule_cleared)
+    # Denominator fix: we previously divided by `len(patches)`, which counted
+    # LLM abstentions and history-only skips (can_fix=False) as "failures".
+    # That penalised the pipeline for findings it correctly refused to touch.
+    # The honest denominator is "patches where a fix was proposed and
+    # validation was attempted" — only those have a meaningful numerator.
+    proposed = [p for p in patches if p.can_fix]
+    proposed_total = len(proposed)
+
+    syntactic_pass = sum(1 for p in proposed if p.val01_compiles)
+    rule_cleared = sum(1 for p in proposed if p.gate02_rule_cleared)
     functional_pass = sum(
         1
-        for p in patches
+        for p in proposed
         if p.val01_compiles and p.gate02_rule_cleared and (p.val01_tests_pass is not False)
     )
 
@@ -104,36 +112,78 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
         mid = len(times) // 2
         median_time = times[mid] if len(times) % 2 else (times[mid - 1] + times[mid]) / 2
 
+    def _pct(num: int, den: int) -> float | None:
+        return round(100 * num / den, 1) if den else None
+
     return [
+        # Renamed from true_positive_rate: this is NOT precision in the
+        # information-retrieval sense (we have no human verdicts yet). It is
+        # a proxy: "did the originating engine stop firing on the patched
+        # code?". True positives / negatives require labelled data from
+        # CVEfixes (Inc 6) and will be surfaced then.
         KpiValue(
-            key="true_positive_rate",
-            label="Verdaderos positivos",
-            value=round(100 * rule_cleared / total, 1) if total else 0.0,
+            key="rule_cleared_proxy_rate",
+            label="Regla de origen resuelta (proxy)",
+            value=_pct(rule_cleared, proposed_total),
             unit="percent",
+            numerator=rule_cleared,
+            denominator=proposed_total,
+            note=(
+                "Proporción de parches propuestos donde la regla que originó "
+                "el hallazgo deja de disparar sobre el código parchado. Es un "
+                "proxy — no un true-positive rate en sentido estricto. Requiere "
+                "veredicto humano (Inc 6, CVEfixes) para transformarse en "
+                "precisión real."
+            ),
         ),
+        # Explicitly marked as "no data yet" rather than 0 — rendering 0% for
+        # a metric we literally cannot compute would be misleading.
         KpiValue(
             key="true_negative_rate",
-            label="Verdaderos negativos",
-            value=0.0,  # requires CVEfixes labelled data; left at 0 until Inc 6
+            label="Verdaderos negativos (requiere Inc 6)",
+            value=None,
             unit="percent",
+            note=(
+                "Requiere un conjunto etiquetado con código seguro (CVEfixes). "
+                "Se poblará cuando Inc 6 agregue el evaluador."
+            ),
         ),
         KpiValue(
             key="syntactic_valid",
             label="Parches sintácticamente válidos",
-            value=round(100 * syntactic_pass / total, 1),
+            value=_pct(syntactic_pass, proposed_total),
             unit="percent",
+            numerator=syntactic_pass,
+            denominator=proposed_total,
+            note="Denominador: parches propuestos (excluye abstenciones).",
         ),
         KpiValue(
             key="functional_adequate",
             label="Parches funcionalmente adecuados",
-            value=round(100 * functional_pass / total, 1),
+            value=_pct(functional_pass, proposed_total),
             unit="percent",
+            numerator=functional_pass,
+            denominator=proposed_total,
+            note=(
+                "Compilan, la regla de origen deja de disparar y, cuando hay "
+                "pruebas asociadas, no fallan. Denominador: parches propuestos."
+            ),
         ),
         KpiValue(
             key="median_detection_to_pr",
-            label="Detección → PR (mediana)",
-            value=median_time,
+            # Renamed from "Detección → PR" to reflect what we actually
+            # measure after item 3: desde la recepción del webhook (no desde
+            # finding.created_at) hasta patch.published_at.
+            label="Recepción → PR (mediana)",
+            value=median_time if times else None,
             unit="seconds",
+            numerator=len(times),
+            denominator=None,
+            note=(
+                "Mediana desde que el webhook arriba (scan_run.received_at) "
+                "hasta patch.published_at. Fallback a scan_run.started_at o "
+                "finding.created_at para filas previas a la migración."
+            ),
         ),
     ]
 
@@ -152,13 +202,18 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
     for engine, group in buckets.items():
         if not group:
             continue
-        n = len(group)
-        syntactic = sum(1 for p in group if p.val01_compiles) / n * 100
-        tp = sum(1 for p in group if p.gate02_rule_cleared) / n * 100
+        # Same denominator policy as _compute_kpis: exclude abstentions so
+        # rates reflect the LLM's actual output, not noise from skips.
+        proposed = [p for p in group if p.can_fix]
+        n = len(proposed)
+        if n == 0:
+            continue
+        syntactic = sum(1 for p in proposed if p.val01_compiles) / n * 100
+        proxy = sum(1 for p in proposed if p.gate02_rule_cleared) / n * 100
         functional = (
             sum(
                 1
-                for p in group
+                for p in proposed
                 if p.val01_compiles
                 and p.gate02_rule_cleared
                 and (p.val01_tests_pass is not False)
@@ -167,7 +222,7 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
             * 100
         )
         times = []
-        for p in group:
+        for p in proposed:
             if not (p.published_at and p.finding):
                 continue
             anchor = _cycle_time_anchor(p.finding)
@@ -181,23 +236,32 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
         rows.append(
             MetricsBreakdownRow(
                 engine=engine,
-                tp_pct=round(tp, 1),
-                tn_pct=0.0,  # Inc 6
+                rule_cleared_proxy_pct=round(proxy, 1),
+                tn_pct=None,  # requires CVEfixes (Inc 6)
                 syntactic_pct=round(syntactic, 1),
                 functional_pct=round(functional, 1),
                 median_time_seconds=median_time,
+                sample_size=n,
             )
         )
     return rows
 
 
 def _empty_kpis() -> list[KpiValue]:
+    """Returned when there are zero patches at all. Values are None to
+    preserve the "no data" vs "0%" distinction."""
+    def _empty(key: str, label: str, unit: str = "percent") -> KpiValue:
+        return KpiValue(
+            key=key, label=label, value=None, unit=unit,
+            numerator=0, denominator=0,
+            note="Sin parches propuestos todavía.",
+        )
     return [
-        KpiValue(key="true_positive_rate", label="Verdaderos positivos", value=0.0, unit="percent"),
-        KpiValue(key="true_negative_rate", label="Verdaderos negativos", value=0.0, unit="percent"),
-        KpiValue(key="syntactic_valid", label="Parches sintácticamente válidos", value=0.0, unit="percent"),
-        KpiValue(key="functional_adequate", label="Parches funcionalmente adecuados", value=0.0, unit="percent"),
-        KpiValue(key="median_detection_to_pr", label="Detección → PR (mediana)", value=0.0, unit="seconds"),
+        _empty("rule_cleared_proxy_rate", "Regla de origen resuelta (proxy)"),
+        _empty("true_negative_rate", "Verdaderos negativos (requiere Inc 6)"),
+        _empty("syntactic_valid", "Parches sintácticamente válidos"),
+        _empty("functional_adequate", "Parches funcionalmente adecuados"),
+        _empty("median_detection_to_pr", "Recepción → PR (mediana)", unit="seconds"),
     ]
 
 

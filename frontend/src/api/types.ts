@@ -130,17 +130,26 @@ export type FindingDetail = FindingListItem & {
 export type KpiValue = {
   key: string;
   label: string;
-  value: number;
+  // null = metric is not computable yet on this dataset (e.g. true-negatives
+  // need the CVEfixes verdicts introduced in Inc 6). Rendered as "—" by the UI.
+  value: number | null;
   unit: "percent" | "seconds";
+  numerator?: number | null;
+  denominator?: number | null;
+  note?: string | null;
 };
 
 export type MetricsBreakdownRow = {
   engine: string;
-  tp_pct: number;
-  tn_pct: number;
+  // Renamed from tp_pct — see backend/app/api/metrics.py for the rationale:
+  // we never actually computed precision; the number is "originating rule
+  // cleared", which is a proxy until Inc 6 provides labelled data.
+  rule_cleared_proxy_pct: number;
+  tn_pct: number | null;
   syntactic_pct: number;
   functional_pct: number;
   median_time_seconds: number;
+  sample_size?: number;
 };
 
 export type MetricsResponse = {

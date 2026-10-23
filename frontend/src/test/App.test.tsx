@@ -85,7 +85,7 @@ const DEFAULT_HANDLER: FetchHandler = (url) => {
       body: {
         period_label: "12 weeks",
         kpis: [
-          { key: "true_positive_rate", label: "True positive rate", value: 91.4, unit: "percent" },
+          { key: "rule_cleared_proxy_rate", label: "Originating rule cleared (proxy)", value: 91.4, unit: "percent", numerator: 37, denominator: 40 },
           { key: "true_negative_rate", label: "True negative rate", value: 0, unit: "percent" },
           { key: "syntactic_valid", label: "Syntactically valid patches", value: 94.8, unit: "percent" },
           { key: "functional_adequate", label: "Functionally adequate patches", value: 83.1, unit: "percent" },
@@ -163,7 +163,7 @@ describe("Mendra app shell (English default)", () => {
       expect(screen.getByRole("heading", { name: /Evaluation metrics/ })).toBeInTheDocument()
     );
     await waitFor(() =>
-      expect(screen.getAllByText(/True positive rate/).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/Originating rule cleared/).length).toBeGreaterThan(0)
     );
     expect(screen.getByText(/91\.4%/)).toBeInTheDocument();
   });

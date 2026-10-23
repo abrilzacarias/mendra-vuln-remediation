@@ -336,3 +336,118 @@ es None). Suite del worker: **165 passed, 1 warning** (vs 161 antes).
   Diferido; el helper es trivial pero la decisión de dónde exponerlo
   (campo nuevo en DashboardSummary vs endpoint propio) merece su propia
   revisión.
+
+---
+
+## Phase 1 — item 5: métrica "TP" renombrada + denominadores honestos
+
+### Problema detectado
+
+En `app/api/metrics.py:107-137` el KPI `true_positive_rate` se calculaba como
+`gate02_rule_cleared / len(patches)`. Dos problemas conceptuales en una línea:
+
+1. **El numerador no es TP**. `gate02_rule_cleared` cuenta parches donde la
+   regla del engine deja de disparar después del fix. No es "verdadero
+   positivo" en el sentido clásico (de todos los findings que marcamos,
+   cuántos eran vulnerabilidades reales). El verdadero TP necesita veredicto
+   humano, que corresponde a Inc 6 (CVEfixes). Lo que estábamos midiendo era
+   un proxy: "¿la regla originaria queda satisfecha post-parche?".
+2. **El denominador infla la base**. `len(patches)` incluye abstenciones
+   (`can_fix=False` del LLM, history-only skippeados por el ítem 1 parte B,
+   context overflow futuro del ítem 9). Esas abstenciones no son fracasos
+   del pipeline — son el pipeline funcionando correctamente al no proponer
+   un parche imposible. Contarlas en el denominador baja todos los
+   porcentajes de forma injusta.
+
+Lo mismo ocurría en `syntactic_valid`, `functional_adequate` y en los campos
+equivalentes del `MetricsBreakdownRow`. `true_negative_rate` devolvía
+`value=0.0` hardcoded — leer "0% de verdaderos negativos" en el dashboard
+es engañoso cuando la métrica literalmente no se puede calcular con los
+datos disponibles.
+
+### Por qué importa
+
+Si Chapter VI reporta "91.4% de verdaderos positivos" bajo la definición
+clásica de precisión, cualquier revisor va a leer eso como "de todas las
+vulnerabilidades marcadas, el 91.4% eran reales". El número que teníamos
+mide algo distinto. Publicar la métrica con el nombre viejo es un error
+metodológico que invalida la comparación con benchmarks publicados.
+
+El fix es honestidad: renombrar lo que estamos midiendo, documentarlo, y
+diferenciar lo que podemos calcular ahora de lo que requiere Inc 6.
+
+### Alternativas consideradas
+
+1. **Rename + fix denominador + reporte de counts** (elegido). Separa
+   responsabilidades: lo que podemos medir ahora se renombra honestamente;
+   lo que no se marca con `value=null` y una nota explicativa.
+2. **Mantener el key `true_positive_rate` para compatibilidad de API** pero
+   cambiar solo el label visible. Descartado: la deuda queda en el schema
+   y cualquier consumidor nuevo lee la key equivocada.
+3. **Añadir TP real ahora con reglas heurísticas** (por ejemplo, "si el
+   rule_id está en Semgrep OWASP, es TP"). Descartado porque introduce un
+   proxy ad hoc justamente lo que queríamos evitar.
+
+### Decisión
+
+- Rename del KPI y del field del breakdown:
+  - `true_positive_rate` → `rule_cleared_proxy_rate`
+  - `MetricsBreakdownRow.tp_pct` → `rule_cleared_proxy_pct`
+- Nuevos campos opcionales en `KpiValue`: `numerator`, `denominator`, `note`.
+  `value` ahora admite `None` para marcar "no calculable" sin tener que
+  recurrir a `0.0`.
+- Denominador: todas las tasas excluyen `can_fix=False` (patches donde no
+  hubo propuesta). El denominador se expone como `denominator` en la
+  respuesta para que el dashboard pueda mostrar "94.8% (37/39)".
+- `true_negative_rate`: `value=None` + nota "requiere Inc 6" en vez de
+  reportar 0% engañoso.
+- Rename del label "Detección → PR" → "Recepción → PR" (deferido del
+  ítem 3). El key `median_detection_to_pr` se mantiene estable; solo cambia
+  el texto visible en EN y ES, y el caption pasa a "Desde la recepción del
+  webhook hasta la publicación del PR".
+- Frontend i18n: nuevas keys en `en.ts` y `es.ts` (rename de todos los
+  `caption_*`). `KpiCard` lee `k.note` si viene (toma precedencia sobre el
+  caption de i18n) y muestra `numerator / denominator` debajo del valor
+  cuando ambos están presentes.
+- `MetricsPage` usa `row.rule_cleared_proxy_pct` y maneja `tn_pct = null`.
+  `formatPct` ahora acepta `null` → "—".
+
+### Costo asumido
+
+- 1 cambio en el schema (`KpiValue` gana 3 fields opcionales,
+  `MetricsBreakdownRow` renombra 1 field y gana `sample_size`).
+- ~40 líneas en `metrics.py` (helpers + rename + nuevos fields).
+- 2 archivos de i18n: 6 keys renombradas, captions reescritos.
+- 2 archivos de frontend (`types.ts`, `MetricsPage.tsx`): rename del field
+  del breakdown y soporte para `value: null` en el KpiCard.
+- 1 test actualizado + 2 tests nuevos.
+
+### Impacto en métricas
+
+Antes del fix, con 2 parches propuestos y 3 abstenciones:
+- `true_positive_rate` ≈ 40% (2/5), aunque **todas** las propuestas pasaron
+  el gate.
+
+Después del fix, mismo escenario:
+- `rule_cleared_proxy_rate` = 100% (2/2) con denominador 2 y nota explicando
+  qué significa.
+- Las abstenciones aparecen en `sample_size` pero no en los numeradores
+  ni en los denominadores de las tasas.
+
+Los números van a parecer "mejores" post-fix, pero esa diferencia es
+exactamente la que estábamos escondiendo. Chapter VI debe reportar las dos
+cifras durante la transición si queremos mantener la serie histórica
+comparable.
+
+### Cómo lo verifiqué
+
+- `test_metrics_returns_five_kpis` actualizado para esperar las nuevas keys,
+  más `numerator`/`denominator` y `tn_pct=null`.
+- `test_metrics_denominator_excludes_abstentions` (nuevo): insertando una
+  abstención adicional, los denominadores no cambian y los porcentajes
+  tampoco.
+- `test_metrics_breakdown_uses_renamed_proxy_field` (nuevo): verifica que
+  `tp_pct` desapareció y `rule_cleared_proxy_pct` está presente.
+- Frontend: 6/6 vitest + typecheck limpio.
+
+Suite del worker: **167 passed** (vs 165 antes).

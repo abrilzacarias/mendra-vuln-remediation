@@ -156,17 +156,32 @@ FindingDetail.model_rebuild()
 class KpiValue(BaseModel):
     key: str
     label: str
-    value: float
+    # None means "metric not available on this dataset" (e.g. requires human
+    # verdicts from CVEfixes, which are Inc 6 territory). The frontend should
+    # render this as "—" rather than 0, so reviewers don't read a missing
+    # measurement as a terrible score.
+    value: float | None = None
     unit: str  # "percent" | "seconds"
+    # Report counts alongside percentages so Chapter VI can state "94.8% (37/39)"
+    # instead of forcing the reader to trust an unqualified rate.
+    numerator: int | None = None
+    denominator: int | None = None
+    # Optional explanation of what the metric means / which rows were counted.
+    # Especially important for the renamed proxy metrics in this iteration.
+    note: str | None = None
 
 
 class MetricsBreakdownRow(BaseModel):
     engine: str
-    tp_pct: float
-    tn_pct: float
+    # Renamed from tp_pct — see metrics.py for the full rationale: the number
+    # we can compute without human verdicts is "originating rule cleared",
+    # not true positives in the precision sense.
+    rule_cleared_proxy_pct: float
+    tn_pct: float | None = None
     syntactic_pct: float
     functional_pct: float
     median_time_seconds: float
+    sample_size: int = 0
 
 
 class MetricsResponse(BaseModel):

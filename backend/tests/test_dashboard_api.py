@@ -372,17 +372,66 @@ def test_metrics_returns_five_kpis(client, seeded):
     assert r.status_code == 200
     body = r.json()
     keys = {kpi["key"] for kpi in body["kpis"]}
+    # After item 5: true_positive_rate was renamed to rule_cleared_proxy_rate
+    # (the implementation never actually computed precision — it measured
+    # whether the originating rule stopped firing). True-positive precision
+    # requires CVEfixes (Inc 6).
     assert keys == {
-        "true_positive_rate",
+        "rule_cleared_proxy_rate",
         "true_negative_rate",
         "syntactic_valid",
         "functional_adequate",
         "median_detection_to_pr",
     }
     assert body["sample_size"] == 2
-    # Both patches have val01_compiles=True ⇒ 100%
+    # Both patches have val01_compiles=True ⇒ 100% of PROPOSED patches
     syntactic = next(k for k in body["kpis"] if k["key"] == "syntactic_valid")
     assert syntactic["value"] == 100.0
+    # New: counts are reported alongside percentages
+    assert syntactic["numerator"] == 2
+    assert syntactic["denominator"] == 2
+    # true_negative_rate is honestly reported as "not computable yet"
+    tn = next(k for k in body["kpis"] if k["key"] == "true_negative_rate")
+    assert tn["value"] is None
+    assert "Inc 6" in (tn["note"] or "")
+
+
+def test_metrics_denominator_excludes_abstentions(client, seeded, db):
+    """Adding a can_fix=False abstention must NOT inflate the denominator and
+    deflate the percentages — the pipeline shouldn't be penalised for findings
+    it correctly declined to patch."""
+    abstention = Patch(
+        finding_id=seeded["findings"][2].id,
+        can_fix=False,
+        cwe="CWE-79",
+        explanation="context too large",
+        fixed_code="",
+        change_summary="",
+        confidence=0.0,
+        residual_risk="context overflow",
+        state=PatchState.discarded,
+        llm_model="qwen2.5-coder:3b",
+    )
+    db.add(abstention)
+    db.commit()
+
+    body = client.get("/api/v1/metrics").json()
+    syntactic = next(k for k in body["kpis"] if k["key"] == "syntactic_valid")
+    # Still 2 proposed patches contribute; the abstention is NOT in the denominator.
+    assert syntactic["denominator"] == 2, (
+        f"Abstention leaked into denominator: expected 2, got {syntactic['denominator']}"
+    )
+    assert syntactic["value"] == 100.0
+
+
+def test_metrics_breakdown_uses_renamed_proxy_field(client, seeded):
+    body = client.get("/api/v1/metrics").json()
+    # Each row has rule_cleared_proxy_pct (replacing the old tp_pct name)
+    for row in body["breakdown"]:
+        assert "rule_cleared_proxy_pct" in row
+        assert "tp_pct" not in row, "old field name should be gone"
+        # tn_pct is None (requires Inc 6), not 0.0
+        assert row.get("tn_pct") is None
 
 
 def test_cycle_time_anchors_at_scan_run_received_at(client, seeded, db):
