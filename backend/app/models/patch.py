@@ -77,6 +77,19 @@ class Patch(Base, TimestampMixin):
     published_mr_iid: Mapped[int | None] = mapped_column(nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # RF-GATE-01 — snapshot of the originating finding's fingerprint. Kept here
+    # (not just via join to Finding) so the gate can detect duplicates without
+    # loading the Finding of a different scan_run. Also lets a `superseded_by`
+    # patch chain stay queryable after old scan_runs expire.
+    finding_fingerprint: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    # When another scan rediscovers the same bug while this patch is still
+    # active (needs_review / validated / published), the new attempt is NOT
+    # sent to the LLM; instead a marker Patch is created pointing here so the
+    # dashboard can group duplicates under the canonical patch.
+    superseded_by_patch_id: Mapped[str | None] = mapped_column(
+        ForeignKey("patches.id"), nullable=True
+    )
+
     finding: Mapped[Finding] = relationship(back_populates="patches")
 
 

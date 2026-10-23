@@ -848,3 +848,133 @@ Después del fix:
 - Suite backend completa: **167 passed, 14 skipped** (vs 166/11 antes).
 - Ruff: 127 errores (vs 129 antes del ítem — bajamos 2 por limpieza
   colateral al reescribir `_check_node`).
+
+---
+
+## Phase 1 — ítem 7: fingerprint de hallazgo + supresión de duplicados
+
+### Problema detectado
+
+Cada webhook de GitLab (push, MR update) dispara un scan completo. Los
+engines encuentran los mismos hallazgos **cada vez**. Pero `Finding` no
+tiene identidad estable entre scans — cada uno inserta UUIDs nuevos.
+Dos escenarios concretos:
+
+**Escenario A** (dos commits seguidos, MR anterior sin mergear):
+1. Push de `commit a`, scan, LLM → MR #101 abierto.
+2. Push de `commit b`, scan — el bug sigue ahí → LLM invocado otra vez.
+   Nuevo parche, MR #102 duplicado. Reviewer tiene dos MRs idénticos.
+
+**Escenario B** (`needs_review` en vuelo):
+1. Scan 1: parche con confidence 0.72 → `needs_review`.
+2. Scan 2 (otro push): mismo bug → otra inferencia LLM → otro
+   `needs_review`. Reviewer ve dos tarjetas pendientes para lo mismo.
+
+### Alternativas consideradas
+
+- **`UniqueConstraint(repository_id, fingerprint, state)` en Patch**:
+  tentador pero fuerza una invariante que se rompe cuando un patch se
+  descarta y el bug vuelve a aparecer legítimamente.
+- **Delegar fingerprint 100% a lo que ya emite cada engine**: formatos
+  incompatibles entre engines, Gitleaks mezcla commit SHA en history
+  pass vs working-tree pass.
+- **Lock distribuido o cola de deduplicación**: dependencia adicional
+  cuando la propiedad "identidad estable" ya vive en la DB.
+- **Polling de GitLab para saber si el MR se cerró**: necesario a
+  mediano plazo pero out-of-scope; si el MR se mergeó el próximo scan
+  no va a encontrar el bug y el ciclo se cierra naturalmente.
+
+### Decisión
+
+Columna `fingerprint: str(16)` en `Finding` + snapshot en
+`Patch.finding_fingerprint`. Función de fingerprint por engine:
+
+- **Semgrep**: `sha256(engine|rule_id|file_path|enclosing_symbol)[:16]`.
+  `enclosing_symbol` = nombre de la función/clase más chica que
+  contiene las líneas del hallazgo, obtenida vía AST. Resiste
+  movimientos dentro de la misma función. Fallback a bucket de 100
+  líneas si no hay AST (no Python o parse error).
+- **Trivy**: `sha256(engine|manifest|pkg_name|vuln_id)[:16]`.
+  Independiente de `InstalledVersion` — un bump a una versión aún
+  vulnerable es el mismo bug.
+- **Gitleaks**: `sha256(engine|file|rule_id|match)[:16]`. Usa el match
+  **antes** de enmascararlo; el match literal es la identidad estable.
+
+El gate en `_remediate_findings` precarga en una query los fingerprints
+de patches "en vuelo" (estados `needs_review`, `validated`, `published`)
+y en el loop por finding, si el fingerprint coincide, salta la
+inferencia LLM. Crea un `Patch` marcador en estado `discarded` con
+`superseded_by_patch_id` apuntando al canónico, y pone el `Finding` en
+`FindingState.referred_to_review`.
+
+**D1=A (AST walk)**, **D2=A (backfill en migración)**, **D3=`discarded`
+no bloquea** — un parche que fue descartado por humano o rechazado por
+gates no debe impedir reintentos; si el bug sigue, dale otra chance.
+
+### Costo asumido
+
+- Nuevo módulo `app/engines/fingerprint.py` con las tres funciones +
+  helper `_enclosing_symbol` para el AST walk.
+- Columnas nuevas:
+  - `findings.fingerprint` (nullable, indexada).
+  - `patches.finding_fingerprint` (nullable, indexada).
+  - `patches.superseded_by_patch_id` (nullable, FK auto-referencial).
+- Migración `47467f176db3` con **backfill**: recorre `findings`
+  existentes y recomputa fingerprint usando `raw_output`. Los
+  fingerprints de Semgrep para findings viejos usan el fallback de
+  line-bucket (no tenemos `repo_path` en migration time); nuevos scans
+  producen la versión AST más precisa.
+- 3 `parse_finding` modificados para recibir/computar fingerprint.
+- 2 helpers nuevos en tasks.py: `_load_active_fingerprints` (query en
+  bulk, O(1) lookups después) y `_save_duplicate`.
+- `_save_patch` ahora snapshotea `finding.fingerprint` en el Patch.
+- `_save_rotation_needed` también pone `Finding.state =
+  referred_to_review` por consistencia con el flujo nuevo.
+- Dashboard sigue mostrando `FindingState.pending` para pendientes;
+  los `referred_to_review` aparecen bajo "ya en remediación". No agrego
+  todavía filtro UI explícito — queda como mejora menor.
+
+### Impacto en métricas
+
+- `rule_cleared_proxy_rate` baja de denominador cuando hay actividad
+  continua sobre el mismo bug (antes contaba 2 veces el mismo hallazgo
+  si el MR seguía abierto; ahora cuenta 1). Más honesto.
+- Nueva observable: `patch_duplicate_suppressed` como evento. Cuántas
+  veces el gate ahorró una invocación LLM. Útil para Chapter VI para
+  reportar "eficiencia del gate".
+- `open_findings_total` del dashboard no cambia (los findings
+  marcados `referred_to_review` ya no cuentan como "pendientes" porque
+  el filtro existente de la lista los agrupa aparte).
+
+### Casos borde documentados
+
+- **Refactor que renombra la función** → fingerprint cambia → se trata
+  como bug nuevo. Correcto (el parche anterior probablemente ya no
+  aplica).
+- **MR cerrado sin merge (abandono)**: `Patch.state=published` queda
+  para siempre, el gate sigue skippeando. **Deuda**: eventualmente
+  necesitamos un job periódico que detecte MRs cerrados sin merge y
+  flipee el patch a `discarded`. TODO.
+- **Mismo CVE en `requirements.txt` y `requirements-dev.txt`**: dos
+  fingerprints distintos (por `file_path`) → dos bugs separados, dos
+  MRs. Correcto.
+
+### Cómo lo verifiqué
+
+- `tests/test_fingerprint.py` (7 tests nuevos):
+  - Fingerprint estable cuando las líneas se desplazan dentro de la
+    misma función (shift de +2 líneas por docstring).
+  - Fingerprint distinto cuando cambia el nombre de la función.
+  - Fallback de line-bucket cuando no hay repo_path.
+  - Trivy independiente de `InstalledVersion`.
+  - Trivy distinto por manifest path.
+  - Gitleaks estable y distinto según el match literal.
+- `tests/test_remediation_integration.py::test_fingerprint_gate_skips_duplicate_llm_calls`:
+  pre-siembra un Patch con fingerprint conocido en `needs_review`,
+  agrega un Finding con el mismo fingerprint, corre `_remediate_findings`
+  y verifica que (a) el LLM no se llamó para el duplicado, (b) se
+  creó un Patch marcador con `superseded_by_patch_id`, (c) el Finding
+  pasó a `referred_to_review`.
+- Suite backend: **176 passed, 14 skipped** (vs 167/14 antes).
+- Ruff: 133 errores (vs 127 antes del ítem — +6 por imports locales
+  circulares defensivos en los engines; no significativo).

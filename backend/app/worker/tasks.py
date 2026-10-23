@@ -16,7 +16,7 @@ from app.engines import semgrep as semgrep_engine
 from app.engines import trivy as trivy_engine
 from app.models.dependency import Dependency
 from app.models.event_log import EventLog
-from app.models.finding import Finding, FindingEngine
+from app.models.finding import Finding, FindingEngine, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
@@ -140,7 +140,7 @@ def _persist_all(
     with get_session() as session:
         # Semgrep
         for raw in results.get("semgrep") or []:
-            f = semgrep_engine.parse_finding(raw, scan_run_id, repository_id)
+            f = semgrep_engine.parse_finding(raw, scan_run_id, repository_id, repo_path=repo_path)
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -193,6 +193,10 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     Returns {proposed, discarded} counts. Does not run VAL-01 / VAL-02 (Increment 4)."""
     counts = {"proposed": 0, "discarded": 0}
 
+    # Pre-compute "active fingerprints" for this repo in one query. The set is
+    # small (at most a few dozen in-flight patches per repo) so loading it once
+    # and checking in-memory is faster than N round-trips inside the loop.
+    active_fingerprints: dict[str, str] = {}  # fingerprint → canonical patch_id
     with get_session() as session:
         repo = session.get(Repository, repository_id)
         sr = session.get(ScanRun, scan_run_id)
@@ -204,17 +208,31 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
         for f in findings:
             _ = (f.id, f.severity, f.engine, f.file_path, f.start_line, f.end_line,
                  f.cwe_id, f.cwe_name, f.rule_id, f.message, f.language,
+                 f.fingerprint,
                  dict(f.raw_output) if f.raw_output else {})
         if config:
             _ = (config.severity_threshold,
                  list(config.exclusion_paths or []),
                  list(config.excluded_rules or []))
+
+        active_fingerprints = _load_active_fingerprints(session, repository_id)
         session.expunge_all()
 
     kept = filter_findings(findings, config)
-    log.info("remediation.gate", total=len(findings), kept=len(kept))
+    log.info("remediation.gate", total=len(findings), kept=len(kept),
+             active_fingerprints=len(active_fingerprints))
 
     for finding in kept:
+        # RF-GATE-01: skip LLM inference if we already have an in-flight patch
+        # for the same bug (another scan on an unmerged commit, or a reviewer
+        # hasn't acted on `needs_review` yet). This prevents duplicate MRs and
+        # duplicate review workload.
+        if finding.fingerprint and finding.fingerprint in active_fingerprints:
+            previous_patch_id = active_fingerprints[finding.fingerprint]
+            _save_duplicate(finding, previous_patch_id)
+            counts["discarded"] += 1
+            continue
+
         # Secrets that only exist in commit history cannot be "patched" — the
         # code already does not contain them. The only valid remediation is to
         # rotate the leaked credential upstream (git-filter-repo + rotate the
@@ -265,6 +283,12 @@ def _save_patch(
     original_unit: str | None = None,
 ) -> None:
     with get_session() as session:
+        # Snapshot the Finding's fingerprint onto the Patch so the gate can
+        # detect duplicates without joining through scan_run (which may expire).
+        finding_fp = None
+        f = session.get(Finding, finding_id)
+        if f is not None:
+            finding_fp = f.fingerprint
         p = Patch(
             finding_id=finding_id,
             can_fix=patch_dto.can_fix,
@@ -279,6 +303,7 @@ def _save_patch(
             original_unit=original_unit,
             state=PatchState.proposed if patch_dto.can_fix else PatchState.discarded,
             llm_model=settings.llm_model if source == "llm" else "sca_bumper",
+            finding_fingerprint=finding_fp,
         )
         session.add(p)
         session.flush()
@@ -361,6 +386,74 @@ def _save_rotation_needed(finding: Finding) -> None:
             "rule_id": finding.rule_id,
             "file": finding.file_path,
         })
+        # Also mark the Finding so the dashboard groups it under "awaiting
+        # rotation" rather than "pending remediation".
+        f = session.get(Finding, finding.id)
+        if f is not None:
+            f.state = FindingState.referred_to_review
+        session.commit()
+
+
+# ── RF-GATE-01 duplicate suppression ────────────────────────────────────────
+
+
+def _load_active_fingerprints(session, repository_id: str) -> dict[str, str]:
+    """Return {finding_fingerprint → canonical patch_id} for in-flight patches
+    on this repo. "In-flight" = `needs_review` (awaiting a reviewer), `validated`
+    (publisher task is about to open the MR) or `published` (MR open, not yet
+    merged — we don't poll GitLab so we assume MR survives until a scan proves
+    otherwise)."""
+    rows = (
+        session.query(Patch.finding_fingerprint, Patch.id)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(
+            Finding.repository_id == repository_id,
+            Patch.finding_fingerprint.isnot(None),
+            Patch.state.in_((
+                PatchState.needs_review,
+                PatchState.validated,
+                PatchState.published,
+            )),
+        )
+        .order_by(Patch.created_at.desc())
+        .all()
+    )
+    # If two patches share a fingerprint (shouldn't happen, but defensive) keep
+    # the most recent one — ordering above makes `[0]` canonical.
+    active: dict[str, str] = {}
+    for fp, patch_id in rows:
+        if fp and fp not in active:
+            active[fp] = patch_id
+    return active
+
+
+def _save_duplicate(finding: Finding, previous_patch_id: str) -> None:
+    """Create a marker Patch for a finding whose bug already has an active
+    patch chain. Keeps the Finding row (we still need to know the bug is
+    present) but routes it to the existing patch instead of re-inferring."""
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding.id,
+            can_fix=False,
+            cwe=finding.cwe_id or "",
+            residual_risk=f"duplicate of patch {previous_patch_id}; see that patch for the proposed fix",
+            change_summary="duplicate (RF-GATE-01)",
+            state=PatchState.discarded,
+            llm_model="",
+            finding_fingerprint=finding.fingerprint,
+            superseded_by_patch_id=previous_patch_id,
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_duplicate_suppressed", {
+            "finding_id": finding.id,
+            "fingerprint": finding.fingerprint,
+            "canonical_patch_id": previous_patch_id,
+            "rule_id": finding.rule_id,
+        })
+        f = session.get(Finding, finding.id)
+        if f is not None:
+            f.state = FindingState.referred_to_review
         session.commit()
 
 

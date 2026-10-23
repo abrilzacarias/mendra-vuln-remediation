@@ -55,6 +55,14 @@ class Finding(Base, TimestampMixin):
     )
     raw_output: Mapped[dict] = mapped_column(JSON, nullable=False)
 
+    # RF-GATE-01: stable 16-char SHA-256 for this specific bug. Resistant to
+    # line-number shifts (uses enclosing symbol, not line) so a refactor that
+    # moves a vulnerable function around doesn't re-trigger the LLM. Computed
+    # by app/engines/fingerprint.py at parse_finding time. nullable=True covers
+    # findings persisted before the column existed; the gate checks IS NOT NULL
+    # before honoring it.
+    fingerprint: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+
     # Gitleaks only: True when the secret was reported from git history but is
     # already gone from the working tree. These are NOT patchable (there is no
     # code to rewrite) — the credential simply needs to be rotated upstream.

@@ -124,6 +124,12 @@ def _fingerprint(raw: dict[str, Any]) -> str:
 
 
 def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> Finding:
+    from app.engines.fingerprint import gitleaks_fingerprint
+
+    # Compute the fingerprint BEFORE masking: the match literal is the stable
+    # identity of this specific leak and we want it hashed, not the asterisks.
+    fp = gitleaks_fingerprint(raw)
+
     # Mask the secret before persisting — never store the actual credential
     masked = _mask(raw.get("Secret") or raw.get("Match") or "")
     sanitized = {**raw, "Secret": masked, "Match": masked}
@@ -143,6 +149,7 @@ def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> 
         language=None,
         history_only=bool(raw.get("history_only", False)),
         raw_output=sanitized,
+        fingerprint=fp,
     )
 
 

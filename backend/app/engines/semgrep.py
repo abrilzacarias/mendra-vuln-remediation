@@ -55,8 +55,21 @@ def run_semgrep(repo_path: str | Path) -> list[dict[str, Any]]:
     return findings
 
 
-def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> Finding:
-    """Map a raw Semgrep result dict to a Finding ORM instance."""
+def parse_finding(
+    raw: dict[str, Any],
+    scan_run_id: str,
+    repository_id: str,
+    repo_path: str | Path | None = None,
+) -> Finding:
+    """Map a raw Semgrep result dict to a Finding ORM instance.
+
+    repo_path is used to compute the RF-GATE-01 fingerprint (AST walk to find
+    the enclosing symbol). When unavailable, the fingerprint falls back to a
+    coarse line-bucket; it still enables duplicate detection, just with slightly
+    coarser resolution.
+    """
+    from app.engines.fingerprint import semgrep_fingerprint
+
     extra = raw.get("extra", {})
     meta = extra.get("metadata", {})
 
@@ -74,6 +87,7 @@ def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> 
         end_line=raw.get("end", {}).get("line", 0),
         language=extra.get("language") or extra.get("lang"),
         raw_output=raw,
+        fingerprint=semgrep_fingerprint(raw, repo_path),
     )
 
 
