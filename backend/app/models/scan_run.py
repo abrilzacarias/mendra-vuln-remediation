@@ -26,6 +26,12 @@ class ScanRun(Base, TimestampMixin):
     status: Mapped[ScanRunStatus] = mapped_column(
         SAEnum(ScanRunStatus, native_enum=False), default=ScanRunStatus.running
     )
+    # Reception timestamp (webhook arrival). The thesis defines cycle time as
+    # starting here — before clone/engines/LLM — not at `started_at`, which is
+    # when the task begins actual work (after Celery pickup). nullable=True
+    # covers ScanRuns created before this column existed; the metric helper
+    # falls back to started_at for those.
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(nullable=True)

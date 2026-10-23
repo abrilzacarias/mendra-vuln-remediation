@@ -250,3 +250,89 @@ Tres tests nuevos:
   "rotate".
 
 Suite del worker: **161 passed, 1 warning** (vs 158 antes de la parte B).
+
+---
+
+## Phase 1 — item 3: cycle-time arranca en recepción del webhook
+
+### Problema detectado
+
+El KPI "detección → PR (mediana)" en `backend/app/api/metrics.py:76` se
+calculaba como `patch.published_at - finding.created_at`. `finding.created_at`
+es el momento en que la fila Finding se persiste en Postgres, lo cual ocurre
+DENTRO de la Celery task — después del `git clone` (10–30 s) y de los
+escaneos (Semgrep + Trivy + Gitleaks: segundos a minutos). Toda esa latencia
+"desaparecía" de la métrica y Chapter VI reportaría un número optimista
+inconsistente con la definición operacional (§3.4 de la tesis: desde que el
+webhook recibe el push hasta que el PR se publica).
+
+Lo mismo ocurría en `app/api/dashboard.py::_median_detection_to_pr`.
+
+### Por qué importa
+
+Impacta directamente dos de los cinco indicadores absolutos de la tesis
+(mediana de detección → PR, y la variante por tipo en el breakdown por
+engine). Al no incluir clone + scans en el numerador del tiempo, Mendra
+aparecería ~1–3 minutos más rápido de lo que realmente es desde la
+perspectiva del equipo que hizo push.
+
+### Alternativas consideradas
+
+1. **Pasar `received_at` como argumento del webhook a la Celery task**
+   (elegido). Minimal, atómico por ítem, sin romper flujos manuales. El
+   webhook captura `datetime.now(UTC)` justo antes del `.delay()`, lo pasa
+   como string ISO, la task lo persiste al crear el ScanRun.
+2. **Mover la creación del ScanRun al webhook**. Más correcto semánticamente
+   pero introduce un cambio de ciclo de vida más grande. Lo pide
+   explícitamente el ítem 6; lo defiero. Cuando llegue el ítem 6, no habrá
+   que tocar la columna — ya existe.
+3. **Usar `started_at` como anchor**. Barato pero sigue excluyendo la latencia
+   de encolamiento. Se mantiene como fallback para datos viejos, no fuente
+   primaria.
+
+### Decisión
+
+- Nueva columna `scan_runs.received_at: datetime | None` (nullable). Migración
+  `b554d3d60ba8_add_scan_runs_received_at`.
+- Webhook captura `received_at` en ambos handlers (push y merge_request) y
+  lo pasa como ISO string a la task.
+- `scan_repository_task` acepta `received_at: str | None = None`; `_create_scan_run`
+  lo parsea y lo guarda.
+- Nuevo helper `_cycle_time_anchor(finding)` en `app/api/metrics.py` con
+  preferencia: `scan_run.received_at` → `scan_run.started_at` →
+  `finding.created_at`. Reutilizado en el KPI principal, en el breakdown y
+  en `dashboard.py::_median_detection_to_pr`.
+
+### Costo asumido
+
+- Una columna nullable + migración.
+- Un parámetro adicional en la task (default None, no rompe llamadas
+  existentes).
+- 4 tests nuevos. Sin cambios en el frontend; el label visible sigue siendo
+  "Detección → PR" por honestidad metodológica — el rename se agrupa en el
+  ítem 5.
+
+### Impacto en métricas
+
+- Scans nuevos: la mediana sube para reflejar el tiempo real desde el
+  webhook (ya no se descuentan clone + scans).
+- Scans legados: fallback a `started_at`; diferencia respecto al cálculo
+  anterior sólo de la latencia Celery (típicamente < 1 s).
+- La serie histórica no "salta": los valores viejos siguen comparables, los
+  nuevos empiezan a reflejar la cifra correcta.
+
+### Cómo lo verifiqué
+
+4 tests nuevos: dos en `test_webhooks.py` (push y MR capturan `received_at`
+entre `before`/`after` y lo pasan a la task) y dos en `test_dashboard_api.py`
+(el KPI usa `received_at` cuando está, hace fallback a `started_at` cuando
+es None). Suite del worker: **165 passed, 1 warning** (vs 161 antes).
+
+### Pendientes relacionados (no en este commit)
+
+- Rename del label "Detección → PR" → "Recepción → PR" (ítem 5).
+- Mover creación del ScanRun al webhook (ítem 6).
+- Exponer per-stage durations del EventLog (clone, scan, llm, gates, publish).
+  Diferido; el helper es trivial pero la decisión de dónde exponerlo
+  (campo nuevo en DashboardSummary vs endpoint propio) merece su propia
+  revisión.

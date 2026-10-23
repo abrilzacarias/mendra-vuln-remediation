@@ -16,6 +16,21 @@ from sqlalchemy.orm import Session
 def _utc(dt):
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
+
+def _cycle_time_anchor(finding):
+    """Return the "cycle time starts here" timestamp for a finding, using the
+    best signal we have. Preference order: scan_run.received_at (set by the
+    webhook) → scan_run.started_at (set when the Celery task picks up) →
+    finding.created_at (last-resort for legacy data). Returns None if nothing
+    is available (shouldn't happen in practice)."""
+    sr = finding.scan_run if finding else None
+    if sr is not None:
+        if sr.received_at:
+            return sr.received_at
+        if sr.started_at:
+            return sr.started_at
+    return finding.created_at if finding else None
+
 from app.api.auth import current_user
 from app.core.database import get_db
 from app.models.finding import Finding
@@ -70,11 +85,19 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
         if p.val01_compiles and p.gate02_rule_cleared and (p.val01_tests_pass is not False)
     )
 
-    # Detection → PR median
+    # Cycle time (thesis §3.4): webhook reception → PR published. We prefer
+    # scan_run.received_at (set by the webhook before Celery pickup); fall back
+    # to started_at for ScanRuns created before the received_at column existed,
+    # and finally to finding.created_at for the oldest rows. This keeps the
+    # metric monotonic across the migration without inventing data.
     times = []
     for p in patches:
-        if p.published_at and p.finding and p.finding.created_at:
-            times.append((_utc(p.published_at) - _utc(p.finding.created_at)).total_seconds())
+        if not (p.published_at and p.finding):
+            continue
+        anchor = _cycle_time_anchor(p.finding)
+        if anchor is None:
+            continue
+        times.append((_utc(p.published_at) - _utc(anchor)).total_seconds())
     times.sort()
     median_time = 0.0
     if times:
@@ -143,11 +166,13 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
             / n
             * 100
         )
-        times = [
-            (_utc(p.published_at) - _utc(p.finding.created_at)).total_seconds()
-            for p in group
-            if p.published_at and p.finding
-        ]
+        times = []
+        for p in group:
+            if not (p.published_at and p.finding):
+                continue
+            anchor = _cycle_time_anchor(p.finding)
+            if anchor is not None:
+                times.append((_utc(p.published_at) - _utc(anchor)).total_seconds())
         times.sort()
         median_time = 0.0
         if times:

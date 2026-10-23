@@ -40,14 +40,20 @@ def scan_repository_task(
     commit_sha: str,
     branch: str,
     triggered_by: str = "manual",
+    received_at: str | None = None,
     mr_context: dict | None = None,
 ) -> dict:
     """Clone repo at commit_sha, run all three engines in parallel, persist findings.
 
     mr_context: optional {gitlab_project_id, merge_request_iid} — triggers VCS comment publication.
+    received_at: ISO-8601 timestamp captured by the webhook handler before
+    enqueue. Used as the cycle-time anchor (thesis §3.4); if omitted (manual
+    triggers, backfills), the ScanRun's started_at is used instead.
     """
 
-    scan_run_id = _create_scan_run(repository_id, commit_sha, branch, triggered_by)
+    scan_run_id = _create_scan_run(
+        repository_id, commit_sha, branch, triggered_by, received_at=received_at,
+    )
 
     tmpdir = tempfile.mkdtemp(prefix="mendra_scan_")
     try:
@@ -685,23 +691,41 @@ def _format_mr_comment(findings: list[Finding]) -> str:
 # ── scan-run lifecycle helpers ───────────────────────────────────────────────
 
 
-def _create_scan_run(repository_id: str, commit_sha: str, branch: str, triggered_by: str) -> str:
+def _create_scan_run(
+    repository_id: str,
+    commit_sha: str,
+    branch: str,
+    triggered_by: str,
+    received_at: str | None = None,
+) -> str:
     with get_session() as session:
+        received_at_dt = _parse_iso(received_at)
         scan_run = ScanRun(
             repository_id=repository_id,
             commit_sha=commit_sha,
             branch=branch,
             triggered_by=triggered_by,
             status=ScanRunStatus.running,
+            received_at=received_at_dt,
         )
         session.add(scan_run)
         session.flush()
         scan_run_id = scan_run.id
         log_event(session, "scan_run", scan_run_id, "scan_started", {
             "commit_sha": commit_sha, "branch": branch, "triggered_by": triggered_by,
+            "received_at": received_at,
         })
         session.commit()
     return scan_run_id
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _clone(repo_url: str, target_dir: str, commit_sha: str) -> None:

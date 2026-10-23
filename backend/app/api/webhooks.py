@@ -5,6 +5,7 @@ and returns 202 immediately. The token is verified with constant-time compare.
 """
 
 import secrets
+from datetime import datetime, timezone
 
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -95,12 +96,18 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
         log.info("webhook.commit_already_scanned", commit_sha=commit_sha, mr_iid=mr_iid)
         return ""
 
+    # Capture the moment the webhook request arrived — this is what cycle-time
+    # measures from (thesis §3.4). Must happen BEFORE Celery pickup, which is
+    # async and adds measurable latency.
+    received_at = datetime.now(timezone.utc).isoformat()
+
     task = scan_repository_task.delay(
         repository_id=repo.id,
         repo_url=repo.url,
         commit_sha=commit_sha,
         branch=source_branch,
         triggered_by="webhook_merge_request",
+        received_at=received_at,
         mr_context={
             "gitlab_project_id": project.get("id"),
             "merge_request_iid": mr_iid,
@@ -124,12 +131,15 @@ def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) ->
         log.info("webhook.commit_already_scanned", commit_sha=commit_sha, branch=branch)
         return ""
 
+    received_at = datetime.now(timezone.utc).isoformat()
+
     task = scan_repository_task.delay(
         repository_id=repo.id,
         repo_url=repo.url,
         commit_sha=commit_sha,
         branch=branch,
         triggered_by="webhook_push",
+        received_at=received_at,
     )
     return task.id
 

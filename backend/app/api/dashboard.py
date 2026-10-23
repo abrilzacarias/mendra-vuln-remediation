@@ -167,8 +167,14 @@ def _patch_to_pr_summary(p: Patch) -> OpenPrSummary:
 
 
 def _median_detection_to_pr(db: Session, repo_id: str) -> int | None:
+    """Cycle-time anchor is scan_run.received_at (webhook arrival) when present,
+    else scan_run.started_at (Celery pickup), else finding.created_at (legacy).
+    Same logic as metrics.py::_cycle_time_anchor — kept in sync by construction."""
     rows = (
-        db.query(Finding.created_at, Patch.published_at)
+        db.query(
+            ScanRun.received_at, ScanRun.started_at, Finding.created_at, Patch.published_at,
+        )
+        .join(Finding, Finding.scan_run_id == ScanRun.id)
         .join(Patch, Patch.finding_id == Finding.id)
         .filter(
             Finding.repository_id == repo_id,
@@ -182,7 +188,15 @@ def _median_detection_to_pr(db: Session, repo_id: str) -> int | None:
     def _utc(dt):
         return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
-    deltas = sorted((_utc(p) - _utc(f)).total_seconds() for f, p in rows)
+    deltas = []
+    for received_at, started_at, created_at, published_at in rows:
+        anchor = received_at or started_at or created_at
+        if anchor is None:
+            continue
+        deltas.append((_utc(published_at) - _utc(anchor)).total_seconds())
+    if not deltas:
+        return None
+    deltas.sort()
     mid = len(deltas) // 2
     return int(deltas[mid] if len(deltas) % 2 else (deltas[mid - 1] + deltas[mid]) / 2)
 

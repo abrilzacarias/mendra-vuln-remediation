@@ -383,3 +383,55 @@ def test_metrics_returns_five_kpis(client, seeded):
     # Both patches have val01_compiles=True ⇒ 100%
     syntactic = next(k for k in body["kpis"] if k["key"] == "syntactic_valid")
     assert syntactic["value"] == 100.0
+
+
+def test_cycle_time_anchors_at_scan_run_received_at(client, seeded, db):
+    """RF-MET: when scan_run.received_at is set, the cycle-time median must
+    use it (webhook arrival) instead of finding.created_at (Celery pickup)."""
+    import datetime as _dt
+    from app.models.scan_run import ScanRun
+
+    sr = db.query(ScanRun).first()
+    now = _dt.datetime.now(_dt.timezone.utc)
+    # The webhook arrived 100 seconds before the task started working.
+    sr.received_at = now - _dt.timedelta(seconds=100)
+    sr.started_at = now - _dt.timedelta(seconds=10)
+
+    # Both published patches finished 1 second ago.
+    for p in seeded["patches"]:
+        if p.state.value == "published":
+            p.published_at = now - _dt.timedelta(seconds=1)
+    db.commit()
+
+    r = client.get("/api/v1/metrics")
+    body = r.json()
+    median_kpi = next(k for k in body["kpis"] if k["key"] == "median_detection_to_pr")
+    # With received_at anchor: ~99 s. With started_at anchor: ~9 s.
+    # The anchor must be received_at, so the median should be close to 99 s.
+    assert median_kpi["value"] > 50, (
+        f"Expected cycle time to use received_at (~99s), got {median_kpi['value']}s — "
+        "that suggests the fallback to started_at or finding.created_at is firing."
+    )
+
+
+def test_cycle_time_falls_back_when_received_at_is_null(client, seeded, db):
+    """Legacy ScanRuns without received_at must still produce a metric via
+    the started_at fallback — no NullPointerException, no crash."""
+    import datetime as _dt
+    from app.models.scan_run import ScanRun
+
+    sr = db.query(ScanRun).first()
+    now = _dt.datetime.now(_dt.timezone.utc)
+    sr.received_at = None  # legacy row
+    sr.started_at = now - _dt.timedelta(seconds=30)
+    for p in seeded["patches"]:
+        if p.state.value == "published":
+            p.published_at = now - _dt.timedelta(seconds=1)
+    db.commit()
+
+    r = client.get("/api/v1/metrics")
+    assert r.status_code == 200
+    body = r.json()
+    median_kpi = next(k for k in body["kpis"] if k["key"] == "median_detection_to_pr")
+    # Should be around 29 s using started_at.
+    assert median_kpi["value"] > 0, "Fallback to started_at must still produce a value"

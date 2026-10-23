@@ -190,3 +190,48 @@ def test_webhook_ignores_unsupported_event(mock_task, client, registered_repo):
     assert resp.status_code == 202  # endpoint default; ignored events still ack
     assert resp.json()["status"] == "ignored"
     mock_task.delay.assert_not_called()
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_push_passes_received_at_to_task(mock_task, client, registered_repo):
+    """RF-MET: cycle time anchors at webhook arrival, not Celery pickup. The
+    handler must capture the timestamp synchronously and pass it to the task."""
+    import datetime as _dt
+    mock_task.delay.return_value = MagicMock(id="task-ts")
+    before = _dt.datetime.now(_dt.timezone.utc)
+    client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
+        json={
+            "project": {"id": 42}, "object_kind": "push",
+            "after": "cafe" + "0" * 36, "ref": "refs/heads/develop",
+        },
+    )
+    after = _dt.datetime.now(_dt.timezone.utc)
+    kwargs = mock_task.delay.call_args.kwargs
+    assert "received_at" in kwargs, "webhook must forward received_at to the task"
+    received_at = _dt.datetime.fromisoformat(kwargs["received_at"])
+    assert before <= received_at <= after, (
+        "received_at must be captured during the request, not later in the task"
+    )
+
+
+@patch("app.api.webhooks.scan_repository_task")
+def test_webhook_mr_passes_received_at_to_task(mock_task, client, registered_repo):
+    import datetime as _dt
+    mock_task.delay.return_value = MagicMock(id="task-ts-mr")
+    client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"},
+        json={
+            "project": {"id": 42}, "object_kind": "merge_request",
+            "object_attributes": {
+                "action": "open", "iid": 99,
+                "source_branch": "feature/ts",
+                "last_commit": {"id": "feed" + "0" * 36},
+            },
+        },
+    )
+    kwargs = mock_task.delay.call_args.kwargs
+    assert "received_at" in kwargs
+    _dt.datetime.fromisoformat(kwargs["received_at"])  # must parse as ISO-8601
