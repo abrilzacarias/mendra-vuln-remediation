@@ -213,10 +213,16 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
         if config:
             _ = (config.severity_threshold,
                  list(config.exclusion_paths or []),
-                 list(config.excluded_rules or []))
+                 list(config.excluded_rules or []),
+                 config.output_language)
 
         active_fingerprints = _load_active_fingerprints(session, repository_id)
         session.expunge_all()
+
+    # RF-LLM-01: honor the per-repo output language. Falls back to english
+    # when there is no Configuration row yet (fresh repo). The user_template
+    # already interpolates this; we were just never passing it.
+    output_language = (config.output_language or "english") if config else "english"
 
     kept = filter_findings(findings, config)
     log.info("remediation.gate", total=len(findings), kept=len(kept),
@@ -261,7 +267,7 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                 _save_discarded(finding.id, f"context error: {exc}")
                 counts["discarded"] += 1
                 continue
-            patch_dto = propose_patch(finding, unit.text)
+            patch_dto = propose_patch(finding, unit.text, output_language=output_language)
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"

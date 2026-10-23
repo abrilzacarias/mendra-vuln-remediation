@@ -1073,3 +1073,72 @@ preserva como selección deliberada.
 - `test_per_repo_threshold_overrides_default`: sigue pasando — un
   override explícito (0.95) sigue tomando precedencia.
 - Suite backend: **177 passed, 14 skipped** (+1 test).
+
+---
+
+## Phase 1 — ítem 11: `output_language` llega al LLM
+
+### Problema detectado
+
+`Configuration.output_language` (campo String, default `"english"`)
+existe en el modelo desde Inc 3 y el frontend tiene un combo para
+elegir idioma. `propose_patch` ya acepta un parámetro `output_language`
+y `user_template.txt` lo interpola en la línea `Write the "explanation"
+field in: {output_language}`. Pero en `_remediate_findings` el call
+site era:
+
+```python
+patch_dto = propose_patch(finding, unit.text)
+```
+
+sin pasar el valor configurado — el LLM siempre recibía el default
+`"english"` de la firma, independientemente de lo que el usuario
+hubiera elegido en el panel de configuración. El idioma elegido en el
+UI era puramente decorativo.
+
+### Decisión
+
+- Pre-cargar `config.output_language` en la ventana donde ya se
+  cargan los otros atributos de Configuration (antes del
+  `session.expunge_all()` que detacha del DB para el loop del LLM).
+- Resolver una variable local `output_language` con fallback explícito
+  a `"english"` para el caso de repos sin Configuration (fresh install).
+- Pasar la variable como kwarg a `propose_patch(..., output_language=...)`.
+
+Solo toco el camino SAST. SCA no llama al LLM (usa el bumper que
+emite un `change_summary` fijo en inglés — por diseño, los mensajes de
+commit son neutros).
+
+### Costo asumido
+
+- Sin cambios al modelo (ya existía).
+- Sin cambios al prompt template (ya tenía el placeholder).
+- Sin migración.
+- 2 tests nuevos en `test_remediation_integration.py`:
+  - `test_configuration_output_language_is_forwarded_to_llm`: setea
+    la Configuration a `"spanish"` y confirma que `propose_patch` fue
+    invocado con `output_language="spanish"`.
+  - `test_output_language_defaults_to_english_without_config`: scan sin
+    Configuration → `propose_patch` recibe `output_language="english"`.
+
+### Impacto en métricas
+
+Ninguno sobre los KPIs. Mejora UX pura: la `explanation` que el
+reviewer ve en la tarjeta del hallazgo ahora llega en el idioma que
+pidió.
+
+### Deuda documentada
+
+- El `change_summary` (título del commit de la PR) sigue en inglés —
+  es por diseño, los títulos de commit del codebase suelen ser en
+  inglés incluso cuando la discusión del equipo es en español. Si el
+  jurado lo pide, agregar un flag `commit_title_language` separado;
+  no complicar el flag actual.
+- El prompt del `system.txt` sigue en inglés — el modelo responde en
+  el idioma que le indica el user prompt sin problema (es
+  instrucción-sensible); no vale la pena mantener dos versiones.
+
+### Cómo lo verifiqué
+
+- 2 tests nuevos, ambos verdes.
+- Suite backend: **179 passed, 14 skipped** (vs 177/14 antes).

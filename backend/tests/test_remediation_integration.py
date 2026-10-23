@@ -367,3 +367,100 @@ def test_fingerprint_gate_skips_duplicate_llm_calls(seeded, session_factory, tmp
     from app.models.finding import FindingState
     dup_reloaded = verify.get(Finding, dup_id)
     assert dup_reloaded.state == FindingState.referred_to_review
+
+
+# ── RF-LLM-01 output_language wiring ────────────────────────────────────────
+
+
+def test_configuration_output_language_is_forwarded_to_llm(seeded, session_factory):
+    """RF-LLM-01: the per-repo Configuration.output_language must reach
+    propose_patch so the model's `explanation` field comes back in that
+    language. Previously the parameter existed and the user_template already
+    interpolated it, but the worker always used the default (english)."""
+    sess = session_factory()
+    cfg = sess.query(Configuration).first()
+    cfg.output_language = "spanish"
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    # propose_patch is called for the SAST finding only (SCA goes via bumper).
+    assert mock_llm.call_count == 1
+    assert mock_llm.call_args.kwargs.get("output_language") == "spanish", (
+        f"output_language was {mock_llm.call_args.kwargs.get('output_language')!r} "
+        f"instead of 'spanish'"
+    )
+
+
+def test_output_language_defaults_to_english_without_config(session_factory, tmp_path, engine):
+    """A fresh repo without a Configuration row still has a language — english."""
+    # Rebuild from scratch (no Configuration this time)
+    with engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            conn.execute(table.delete())
+
+    s = session_factory()
+    repo = Repository(name="y", url="https://y.example/noconfig")
+    s.add(repo)
+    s.flush()
+    sr = ScanRun(
+        repository_id=repo.id, commit_sha="b" * 40, branch="main",
+        status=ScanRunStatus.running,
+    )
+    s.add(sr)
+    s.flush()
+    (tmp_path / "v.py").write_text("def f(x):\n    exec(x)\n")
+    f = Finding(
+        scan_run_id=sr.id, repository_id=repo.id,
+        engine=FindingEngine.semgrep, rule_id="python.exec",
+        cwe_id="CWE-94", severity=FindingSeverity.high,
+        message="eval of user input",
+        file_path="v.py", start_line=2, end_line=2,
+        language="python", raw_output={},
+    )
+    s.add(f)
+    s.commit()
+    repo_id, sr_id = repo.id, sr.id
+    s.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=sr_id, repository_id=repo_id, repo_path=str(tmp_path),
+        )
+
+    assert mock_llm.call_args.kwargs.get("output_language") == "english"
