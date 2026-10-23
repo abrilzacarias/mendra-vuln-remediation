@@ -63,7 +63,8 @@ def check_regression(
 
     # --- diff scope check (cheap; do it first) ---
     in_scope, oos = _diff_in_scope(
-        original_source, patched_source, finding.start_line, finding.end_line
+        original_source, patched_source, finding.start_line, finding.end_line,
+        language=finding.language,
     )
 
     # --- rule re-run (expensive; subprocess per engine) ---
@@ -84,9 +85,17 @@ def check_regression(
 
 
 def _diff_in_scope(
-    original: str, patched: str, start_line: int, end_line: int
+    original: str, patched: str, start_line: int, end_line: int,
+    language: str | None = None,
 ) -> tuple[bool, list[str]]:
-    """Return (in_scope, out_of_scope_line_descriptions). start/end are 1-indexed, inclusive."""
+    """Return (in_scope, out_of_scope_line_descriptions). start/end are 1-indexed, inclusive.
+
+    RF-GATE-02 scope exception: an out-of-scope hunk is accepted if every
+    inserted line is a stdlib import (whitelist in app/remediation/
+    stdlib_whitelist.py). This lets a secrets fix add `import os` to the top
+    of the file without being rejected, while still blocking out-of-scope
+    code changes or third-party imports.
+    """
     orig_lines = original.splitlines(keepends=True)
     patched_lines = patched.splitlines(keepends=True)
 
@@ -99,9 +108,35 @@ def _diff_in_scope(
         orig_start_1based = i1 + 1
         orig_end_1based = i2  # i2 is exclusive 0-indexed → inclusive 1-indexed
         if orig_end_1based < start_line or orig_start_1based > end_line:
+            # Scope exception: if the only out-of-scope change is INSERTIONS
+            # of stdlib imports, accept the hunk. `tag == "insert"` means
+            # i1 == i2 (nothing removed from original) and j2 > j1 (lines
+            # added in patched). For replace / delete we stay strict —
+            # removing or modifying out-of-scope lines is never allowed.
+            if tag == "insert" and _only_stdlib_imports(
+                patched_lines[j1:j2], language
+            ):
+                continue
             oos.append(f"lines {orig_start_1based}-{orig_end_1based}")
 
     return (len(oos) == 0, oos)
+
+
+def _only_stdlib_imports(inserted_lines: list[str], language: str | None) -> bool:
+    """True iff every non-blank line in `inserted_lines` is a whitelisted
+    stdlib import. Blank lines are ignored (idiomatic to leave a blank line
+    after the import block)."""
+    from app.remediation.stdlib_whitelist import is_stdlib_import_line
+
+    saw_import = False
+    for line in inserted_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not is_stdlib_import_line(line, language or ""):
+            return False
+        saw_import = True
+    return saw_import
 
 
 # ── rule re-run per engine ──────────────────────────────────────────────────

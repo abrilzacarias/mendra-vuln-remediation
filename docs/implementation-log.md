@@ -1370,3 +1370,129 @@ Chapter V, esto cierra un lazo del invariante 6 que estaba abierto.
 - 1 test en `test_llm.py`: `fixed_code` con `<REDACTED:` → abstención
   automática.
 - Suite backend: **189 passed, 14 skipped** (vs 182/14 antes).
+
+---
+
+## Phase 1 — ítem 10: excepción de scope para imports de stdlib
+
+### Problema detectado
+
+Hasta este fix, GATE-02 (`_diff_in_scope` en `app/remediation/
+regression.py`) rechazaba **cualquier** cambio fuera de
+`[start_line, end_line]` del finding. Pero el prompt del LLM
+(`system.txt`) le pide:
+
+> *For an exposed secret, remove it from the code and replace it with a
+> read from configuration or an environment variable.*
+
+Para un secreto a nivel módulo como:
+
+```python
+API_KEY = "<REDACTED:stripe-key>"
+```
+
+La fix esperada es:
+
+```python
+import os
+API_KEY = os.getenv("API_KEY")
+```
+
+El `import os` tiene que ir arriba del archivo — fuera del rango de
+líneas del hallazgo. GATE-02 lo marca como out-of-scope → descarte.
+
+Resultado práctico: para toda detección de Gitleaks (no history-only)
+y para muchos findings de Semgrep que necesitan `html.escape`,
+`secrets.compare_digest`, `shlex.quote`, etc., el pipeline o abstenía
+o producía un parche que GATE-02 descartaba. La ruta "secreto → PR con
+env var" no funcionaba en la práctica.
+
+### Decisión
+
+Excepción explícita y acotada en GATE-02:
+
+- **Allowed**: insertar imports de stdlib fuera de scope. Whitelist por
+  lenguaje en `app/remediation/stdlib_whitelist.py`.
+- **Blocked**: cualquier otra cosa fuera de scope (código, imports de
+  terceros, modificaciones de líneas existentes, borrados).
+
+### Whitelist (D1 confirmada)
+
+**Python** (root module): `os`, `secrets`, `hashlib`, `hmac`, `html`,
+`urllib`, `shlex`, `subprocess`, `re`, `base64`, `json`, `pathlib`,
+`typing`.
+
+**JavaScript / TypeScript**: `crypto`, `path`, `url`, `querystring`.
+
+Explícitamente **NO** incluidos: `requests`, `cryptography`, `boto3`,
+`pickle`, `marshal` (deserialización insegura), terceros en general.
+
+### Alternativas descartadas
+
+1. **Cambiar el schema del LLM** para que devuelva `additional_imports`
+   aparte. Costoso — rompe parsers, prompt, few-shots, harness.
+2. **Expandir el target unit** para incluir el import block. Hace que
+   el LLM tenga que devolver también los imports en `fixed_code`;
+   cualquier reformateo del import block cuenta como cambio out-of-scope.
+   Frágil.
+3. **Imports locales dentro de la función** (`def f(): import os`).
+   Funciona para findings dentro de funciones, pero no para secretos
+   a nivel módulo (que son la mayoría de los Gitleaks). Code smell.
+
+### Costo asumido
+
+- `app/remediation/stdlib_whitelist.py` nuevo (~90 líneas): dict por
+  lenguaje + `is_stdlib_import_line(line, language)` que detecta
+  `import X`, `from X import Y`, `const X = require('mod')`, ES imports,
+  con el root del módulo contra la whitelist.
+- `_diff_in_scope` en `regression.py` recibe `language` nuevo
+  parámetro. Para cada hunk out-of-scope, si `tag == "insert"` **y**
+  todas las líneas insertadas son stdlib imports del lenguaje
+  correspondiente, el hunk se acepta. `replace`/`delete` siguen
+  bloqueados.
+- `check_regression` pasa `finding.language` a `_diff_in_scope`.
+- `system.txt`: nueva línea en SCOPE que enumera la whitelist y le
+  dice al LLM que puede agregar esos imports.
+- Tests: 12 nuevos en `test_stdlib_whitelist.py` (unit), 5 nuevos en
+  `test_regression.py` (integración con `_diff_in_scope`).
+
+### Deuda documentada
+
+- **No chequeamos que la `fixed_code` del LLM realmente use el import
+  que agrega**: un `import os` + fix que no usa `os` pasa gate. Es
+  deuda cosmética que un reviewer humano detecta trivialmente.
+- **Para Python, el regex no distingue `import os.path` (válido) de
+  `import something.os.util` (hipotético third-party)**: el root
+  siempre es la primera parte antes de `.`. Si Pepe el investigador
+  arma una lib llamada `os` en PyPI, la whitelist la acepta
+  accidentalmente. Caso irreal; se asume stdlib siempre tiene
+  prioridad en el sys.path real.
+- **La whitelist es estática**: no mira el `sys.stdlib_module_names`
+  de la versión real de Python. Para la tesis es suficiente; si en
+  Chapter VI vemos que faltan módulos usuales, se agregan a mano.
+
+### Impacto en métricas
+
+- **`rule_cleared_proxy_rate` sube**: fixes de secretos ahora pueden
+  pasar GATE-02 → aparecen en el numerador. Antes del fix contribuían
+  solo al denominador (como abstenciones si el LLM entendía, como
+  rejects si no).
+- Nuevo KPI potencial: `fix_rate_by_cwe_group` segmentado por CWE-798
+  (hardcoded credentials) — antes ~0%, ahora medible.
+- Riesgo: un LLM mal calibrado podría agregar `import os` innecesario
+  solo para pasar gate. Mitigación: `change_summary` lo refleja y el
+  reviewer humano lo rechaza fácilmente.
+
+### Cómo lo verifiqué
+
+- `tests/test_stdlib_whitelist.py` (nuevo, 12 tests): matching de
+  `import X`, `from X import Y`, submódulos (`urllib.parse`), ES
+  imports, require, imports relativos, imports de terceros,
+  whitespace, lenguaje desconocido.
+- `tests/test_regression.py` (5 tests nuevos):
+  - Stdlib import out-of-scope pasa.
+  - Third-party import out-of-scope falla.
+  - `from urllib.parse import quote` pasa (root `urllib`).
+  - Hunk mixto (import + código) sigue siendo rechazado.
+  - Lenguaje sin whitelist no obtiene excepciones.
+- Suite backend: **206 passed, 14 skipped** (vs 189/14 antes).

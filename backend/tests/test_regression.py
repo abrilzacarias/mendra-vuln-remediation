@@ -48,6 +48,109 @@ def test_diff_in_scope_handles_insertions_at_boundary():
     assert in_scope is True
 
 
+# ── RF-GATE-02 scope exception for stdlib imports (item 10) ─────────────────
+
+
+def test_stdlib_import_outside_unit_passes_gate02():
+    """A fix for a module-level secret needs `import os` at the top of the
+    file. The import insertion is strictly out of the finding's line range,
+    but it's a whitelisted stdlib module → GATE-02 must accept."""
+    original = (
+        'import logging\n'
+        '\n'
+        'DB_PASSWORD = "abril123"\n'
+    )
+    patched = (
+        'import logging\n'
+        'import os\n'
+        '\n'
+        'DB_PASSWORD = os.getenv("DB_PASSWORD")\n'
+    )
+    in_scope, oos = _diff_in_scope(
+        original, patched, start_line=3, end_line=3, language="python",
+    )
+    assert in_scope is True, f"got OOS={oos}"
+    assert oos == []
+
+
+def test_third_party_import_outside_unit_fails_gate02():
+    """A `requests` import outside scope must still be rejected — the
+    whitelist is deliberately stdlib-only."""
+    original = (
+        'import logging\n'
+        '\n'
+        'HASH = "ab12cd34"\n'
+    )
+    patched = (
+        'import logging\n'
+        'import requests\n'  # NOT stdlib
+        '\n'
+        'HASH = compute()\n'
+    )
+    in_scope, oos = _diff_in_scope(
+        original, patched, start_line=3, end_line=3, language="python",
+    )
+    assert in_scope is False
+    assert len(oos) == 1
+
+
+def test_stdlib_import_from_statement_passes():
+    """`from urllib.parse import quote` is a whitelisted stdlib import — the
+    root (`urllib`) is in the whitelist."""
+    original = 'URL = base + user_input\n'
+    patched = (
+        'from urllib.parse import quote\n'
+        '\n'
+        'URL = base + quote(user_input)\n'
+    )
+    in_scope, oos = _diff_in_scope(
+        original, patched, start_line=1, end_line=1, language="python",
+    )
+    assert in_scope is True, f"got OOS={oos}"
+
+
+def test_out_of_scope_code_change_still_rejected_even_near_stdlib_imports():
+    """Mixed hunk: one stdlib import + one non-import line → whole hunk is
+    not purely stdlib imports, so reject."""
+    original = (
+        'x = 1\n'
+        '\n'
+        'KEY = "secret"\n'
+    )
+    patched = (
+        'import os\n'
+        'x = 42\n'  # ← out-of-scope code change, not an import
+        '\n'
+        'KEY = os.getenv("KEY")\n'
+    )
+    in_scope, oos = _diff_in_scope(
+        original, patched, start_line=3, end_line=3, language="python",
+    )
+    assert in_scope is False
+    assert len(oos) >= 1
+
+
+def test_unknown_language_does_not_grant_stdlib_exception():
+    """For languages we don't have a whitelist for (Ruby, Go, …), the strict
+    scope check applies — no exceptions."""
+    original = (
+        'x = 1\n'
+        '\n'
+        'KEY = "secret"\n'
+    )
+    patched = (
+        'require "os"\n'  # Ruby syntax, inserted OUT of scope
+        'x = 1\n'
+        '\n'
+        'KEY = ENV["KEY"]\n'
+    )
+    in_scope, oos = _diff_in_scope(
+        original, patched, start_line=3, end_line=3, language="ruby",
+    )
+    assert in_scope is False
+    assert len(oos) >= 1
+
+
 # ── check_regression end-to-end (mocked engines) ────────────────────────────
 
 

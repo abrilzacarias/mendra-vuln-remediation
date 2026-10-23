@@ -16,6 +16,13 @@ SCOPE
   behavior intact so existing tests keep passing.
 - Prefer the language's standard library and constructs already present in the
   unit. Do not introduce new third-party dependencies.
+- If the fix needs a standard-library module that is not already imported, you
+  MAY add a bare `import <stdlib_module>` (or `from <stdlib_module> import X`)
+  at the top of your `fixed_code` — the splicer puts it in the file's import
+  block. Allowed stdlib roots (Python): os, secrets, hashlib, hmac, html,
+  urllib, shlex, subprocess, re, base64, json, pathlib, typing. For JS/TS:
+  crypto, path, url, querystring. Any other import is rejected by the scope
+  gate and the patch gets discarded.
 - Keep the same language, the same base indentation and the surrounding style.
 
 ABSTAIN WHEN UNSURE
