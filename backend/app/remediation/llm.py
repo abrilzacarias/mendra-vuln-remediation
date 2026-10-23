@@ -272,6 +272,17 @@ def _parse_response(raw: str, expected_cwe: str) -> Patch:
             "can_fix=true but fixed_code is empty", cwe=expected_cwe
         )
 
+    # Safety net for the redaction scheme (app/remediation/redact.py): if the
+    # LLM echoed back the <REDACTED:...> placeholder instead of replacing it
+    # with an env-var read, publishing fixed_code would write literal
+    # "<REDACTED:...>" into the real file. Treat as abstention.
+    if "<REDACTED:" in str(obj.get("fixed_code", "")):
+        return Patch.abstention(
+            "Model echoed the <REDACTED:…> placeholder; fix did not actually "
+            "replace the exposed secret with an env-var read",
+            cwe=expected_cwe,
+        )
+
     return Patch(
         can_fix=obj["can_fix"],
         cwe=str(obj["cwe"]),

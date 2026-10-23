@@ -234,6 +234,23 @@ def test_prompt_near_context_window_becomes_abstention(mock_post):
     assert f"{near_limit}" in patch_obj.residual_risk
 
 
+def test_fixed_code_containing_redaction_marker_is_abstention():
+    """If the LLM echoes `<REDACTED:...>` instead of replacing it with an
+    env-var read, publishing fixed_code would write the literal marker into
+    the real file. Must be rejected post-parse."""
+    from app.remediation.llm import _parse_response
+    echo = json.dumps({
+        "can_fix": True, "cwe": "CWE-798",
+        "explanation": "replaced", "change_summary": "x",
+        "confidence": 0.9, "residual_risk": "rotate the credential",
+        "fixed_code": 'KEY = "<REDACTED:stripe-key>"\n',
+    })
+    patch_obj = _parse_response(echo, expected_cwe="CWE-798")
+    assert patch_obj.can_fix is False
+    assert "REDACTED" in patch_obj.residual_risk or \
+           "placeholder" in patch_obj.residual_risk.lower()
+
+
 @patch("app.remediation.llm.httpx.post")
 def test_prompt_well_within_window_persists_token_count(mock_post):
     """Happy path: `prompt_tokens` is surfaced on the Patch for Chapter VI

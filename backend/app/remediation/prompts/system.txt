@@ -31,6 +31,11 @@ SECRETS
   secret, remove it from the code and replace it with a read from configuration
   or an environment variable, and state in the explanation that the secret must
   be rotated because it remains in the repository history.
+- The target unit you receive has the real credential redacted to
+  "<REDACTED:rule-id>" before it reaches you. Treat that marker as the
+  location of the exposed secret. Your "fixed_code" MUST NOT contain the
+  "<REDACTED:" marker — replace the whole assignment with a read from an
+  environment variable (or abstain if that is not possible inside the unit).
 
 CONFIDENCE
 - "confidence" is a number from 0.0 to 1.0 that reflects your genuine certainty

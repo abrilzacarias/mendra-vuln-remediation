@@ -267,7 +267,13 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                 _save_discarded(finding.id, f"context error: {exc}")
                 counts["discarded"] += 1
                 continue
-            patch_dto = propose_patch(finding, unit.text, output_language=output_language)
+            # Scrub exposed secret literals from what the LLM sees. Gitleaks
+            # findings carry a real credential in the file; we persist it
+            # masked, but the LLM would otherwise get it in cleartext inside
+            # the target unit. Invariant 6 + minimising blast radius.
+            from app.remediation.redact import redact_secrets_for_llm
+            prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+            patch_dto = propose_patch(finding, prompt_unit, output_language=output_language)
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"

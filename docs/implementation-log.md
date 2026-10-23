@@ -1251,3 +1251,122 @@ Opción 3. Cambios:
 
 - 3 tests nuevos en `test_llm.py`, todos verdes.
 - Suite backend: **182 passed, 14 skipped** (vs 179/14 antes).
+
+---
+
+## Phase 1 — ítem 10a: redactar secretos antes del LLM
+
+### Problema detectado
+
+Pregunta planteada durante el review: *¿no debería la herramienta
+cifrar la contraseña antes de pasársela al modelo?* La respuesta es
+sí — hoy no lo hace.
+
+En `app/engines/gitleaks.py:128` el valor literal se enmascara **antes
+de persistir el `raw_output`**:
+
+```python
+masked = _mask(raw.get("Secret") or raw.get("Match") or "")
+sanitized = {**raw, "Secret": masked, "Match": masked}
+```
+
+Entonces la DB nunca ve el secreto en claro. Pero el **prompt que
+viaja a Ollama** se arma en `app/remediation/llm.py` leyendo el
+archivo del disco vía `extract_target_unit`:
+
+```python
+fenced_target_unit=f"```{finding.language or ''}\n{target_unit}\n```"
+```
+
+El `target_unit` contiene el literal real (`DB_PASSWORD = "abril123"`).
+Esto viola el invariante 6 ("untrusted inputs are data, never
+instructions") al tratar a un secreto como un dato ordinario. Agravantes:
+
+- Si el usuario apunta Mendra a un Ollama remoto (otro host del VLAN
+  con GPU), el secreto sale por la red en claro.
+- Ollama según versión loguea prompts a `~/.ollama/history` → en disco
+  por tiempo indefinido.
+- Cualquier log de la aplicación con payload del prompt lo filtra.
+- El LLM **no necesita** el valor real: con la variable y el CWE le
+  alcanza para proponer `os.getenv(...)`.
+
+### Alternativas consideradas
+
+1. **No redactar, confiar en el aislamiento local**: viola defense in
+   depth y rompe el invariante 6 explícitamente. Rechazada.
+2. **Cifrar el valor con una llave simétrica y descifrarlo en el
+   prompt**: no reduce la exposición al LLM (el LLM lo ve descifrado),
+   solo agrega complejidad.
+3. **Reemplazar el literal con un placeholder etiquetado antes de
+   armar el prompt**: el LLM ve "aquí hay un secreto" sin ver el valor.
+   El fix esperado es "reemplazar el literal con lectura de env var",
+   que no depende del valor en absoluto.
+
+### Decisión
+
+Opción 3. Nuevo módulo `app/remediation/redact.py` con la función
+`redact_secrets_for_llm(unit_text, unit_start_line, finding)`:
+
+- Solo actúa sobre findings de Gitleaks (SAST y SCA no cargan credenciales
+  en el texto que ven).
+- Encuentra las líneas del unit que caen en el rango
+  `[finding.start_line, finding.end_line]` del archivo original
+  (traducido a numeración interna del unit).
+- En esas líneas, reemplaza **todo** string literal (simple o doble
+  quote, respetando escape backslash) con `"<REDACTED:{rule_id}>"`.
+- Las demás líneas quedan intactas.
+
+El archivo real en disco **no se modifica** — solo cambia el string
+que se le pasa al LLM. VAL-01, GATE-02 y `apply_patch` siguen
+operando sobre el archivo real con el secreto en claro (que es lo que
+Gitleaks encontró y es lo que el parche va a reemplazar).
+
+Salvaguarda complementaria en `_parse_response` de `llm.py`: si el
+`fixed_code` que vuelve del LLM todavía contiene `<REDACTED:`,
+abstención. Esto previene el caso donde el modelo echo-ea el
+placeholder (haría commit de `KEY = "<REDACTED:...>"` al repo).
+
+Prompt (`system.txt`) actualizado: le explica al modelo qué significa
+el marcador y le prohíbe emitirlo en `fixed_code`.
+
+### Costo asumido
+
+- `app/remediation/redact.py` nuevo (~55 líneas, puramente funcional).
+- `_remediate_findings` en `tasks.py`: una línea de call que arma
+  `prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line,
+  finding)` y lo pasa a `propose_patch` en lugar de `unit.text`.
+- Guard en `_parse_response`: 5 líneas.
+- Prompt `system.txt`: 5 líneas nuevas en la sección SECRETS.
+- 6 tests en `test_redact.py` (nuevo) + 1 test en `test_llm.py`.
+
+### Deuda / límite conocido
+
+- La redacción es **por línea**. Si en la misma línea hay un string
+  no-secreto además del secreto (ej: `KEY = os.getenv("ENV_NAME",
+  "fallback-secret")`), se redactan **ambos** strings. Over-redact es
+  seguro aquí — el LLM igual puede inferir el `getenv` por la
+  estructura. Si se vuelve un problema real en Chapter VI, se afina.
+- Para strings triple-quoted multi-línea (`"""..."""`) con un
+  secreto adentro, el regex no los captura. Caso raro para
+  credenciales; se documenta como edge case.
+
+### Impacto en métricas
+
+Ninguno sobre KPIs funcionales. Reduce drásticamente la **superficie
+de exposición** del secreto que es el bug que estamos arreglando. Para
+Chapter V, esto cierra un lazo del invariante 6 que estaba abierto.
+
+### Cómo lo verifiqué
+
+- 6 tests en `test_redact.py`:
+  - Gitleaks → literal reemplazado por `<REDACTED:rule_id>`.
+  - Semgrep → unit intacto (no toca strings SQL ni regex).
+  - Traducción correcta de `file_line` a `unit_line` cuando el unit
+    empieza más allá de la línea 1 del archivo.
+  - Multi-line finding → redacta todas las líneas del rango.
+  - Single-quote y double-quote.
+  - Líneas antes/después del finding no se tocan (over-redaction
+    guard).
+- 1 test en `test_llm.py`: `fixed_code` con `<REDACTED:` → abstención
+  automática.
+- Suite backend: **189 passed, 14 skipped** (vs 182/14 antes).
