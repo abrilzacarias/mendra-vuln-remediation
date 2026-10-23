@@ -85,11 +85,21 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
     proposed = [p for p in patches if p.can_fix]
     proposed_total = len(proposed)
 
-    syntactic_pass = sum(1 for p in proposed if p.val01_compiles)
+    # VAL-01 compile check now returns None when the toolchain is missing or the
+    # language is unsupported — exclude those from both numerator and denominator
+    # of `syntactic_valid` so a repo whose language we can't lint doesn't appear
+    # as 100% valid. Must use `is True` / `is not None` (not truthy) because
+    # `bool | None`: None is falsy but means "not verified", not "failed".
+    syntactic_verified = [p for p in proposed if p.val01_compiles is not None]
+    syntactic_denominator = len(syntactic_verified)
+    syntactic_pass = sum(1 for p in syntactic_verified if p.val01_compiles)
     rule_cleared = sum(1 for p in proposed if p.gate02_rule_cleared)
+    # Functional stays scoped to patches where compile ran: a None in val01_compiles
+    # means we don't know whether the LLM output even parses — not a basis for
+    # calling it "functionally adequate".
     functional_pass = sum(
         1
-        for p in proposed
+        for p in syntactic_verified
         if p.val01_compiles and p.gate02_rule_cleared and (p.val01_tests_pass is not False)
     )
 
@@ -151,22 +161,25 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
         KpiValue(
             key="syntactic_valid",
             label="Parches sintácticamente válidos",
-            value=_pct(syntactic_pass, proposed_total),
+            value=_pct(syntactic_pass, syntactic_denominator),
             unit="percent",
             numerator=syntactic_pass,
-            denominator=proposed_total,
-            note="Denominador: parches propuestos (excluye abstenciones).",
+            denominator=syntactic_denominator,
+            note=(
+                "Denominador: parches donde VAL-01 pudo correr (excluye "
+                "abstenciones y parches en lenguajes sin validador disponible)."
+            ),
         ),
         KpiValue(
             key="functional_adequate",
             label="Parches funcionalmente adecuados",
-            value=_pct(functional_pass, proposed_total),
+            value=_pct(functional_pass, syntactic_denominator),
             unit="percent",
             numerator=functional_pass,
-            denominator=proposed_total,
+            denominator=syntactic_denominator,
             note=(
                 "Compilan, la regla de origen deja de disparar y, cuando hay "
-                "pruebas asociadas, no fallan. Denominador: parches propuestos."
+                "pruebas asociadas, no fallan. Denominador: parches con VAL-01 ejecutado."
             ),
         ),
         KpiValue(
@@ -208,18 +221,29 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
         n = len(proposed)
         if n == 0:
             continue
-        syntactic = sum(1 for p in proposed if p.val01_compiles) / n * 100
+        # Same policy as _compute_kpis: exclude patches where VAL-01 did not run
+        # from `syntactic` / `functional` so unsupported-language rows don't skew
+        # the per-engine bar chart.
+        syntactic_verified = [p for p in proposed if p.val01_compiles is not None]
+        sv_n = len(syntactic_verified)
+        syntactic = (
+            (sum(1 for p in syntactic_verified if p.val01_compiles) / sv_n * 100)
+            if sv_n else 0.0
+        )
         proxy = sum(1 for p in proposed if p.gate02_rule_cleared) / n * 100
         functional = (
-            sum(
-                1
-                for p in proposed
-                if p.val01_compiles
-                and p.gate02_rule_cleared
-                and (p.val01_tests_pass is not False)
+            (
+                sum(
+                    1
+                    for p in syntactic_verified
+                    if p.val01_compiles
+                    and p.gate02_rule_cleared
+                    and (p.val01_tests_pass is not False)
+                )
+                / sv_n
+                * 100
             )
-            / n
-            * 100
+            if sv_n else 0.0
         )
         times = []
         for p in proposed:

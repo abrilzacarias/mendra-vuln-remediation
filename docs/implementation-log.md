@@ -698,3 +698,153 @@ quedaba en `validated` sin recuperación.
   - `discard` 409 si el estado no es `needs_review`.
 - Suite backend: **166 passed, 11 skipped** (vs 159 antes).
 - Suite frontend: 6/6 vitest + `tsc -b` limpio.
+
+---
+
+## Phase 1 — ítem 4: VAL-01 para TypeScript y honestidad de `compiles=True`
+
+### Problema detectado
+
+Dos bugs acoplados en `backend/app/remediation/validator.py`:
+
+**(A) TypeScript falsamente rechazado.** El dispatcher
+(`_check_compiles`, línea 88) llamaba a `_check_node` tanto para `.js`
+como para `.ts`:
+
+```python
+if language in ("javascript", "js", "typescript", "ts"):
+    return _check_node(file_path)
+```
+
+Pero `_check_node` ejecuta `node --check <file>`, que **solo entiende
+sintaxis JavaScript**. Un archivo TypeScript válido con `const x:
+number = 1` lo rechaza como `SyntaxError: Unexpected token ':'`.
+Resultado: todo parche sobre un `.ts`/`.tsx` llegaba a VAL-01 y se
+marcaba `compiles=False`, descartándose en la matriz de decisión. Para
+un repo TS-first esto significa que **ninguno** de los parches del LLM
+sobrevive, independientemente de su calidad.
+
+**(B) `return True` cuando el check no corrió.** Dos ramas devolvían
+`(True, None)` cuando VAL-01 **no se pudo ejecutar**:
+
+- `_check_compiles` línea 94 — lenguaje desconocido (Ruby, Go, PHP, …).
+- `_check_node` línea 111 — `node` no está en el PATH del container.
+
+El campo `ValidationResult.compiles` era `bool`, así que no se podía
+distinguir "verificado y pasó" de "no verificado". Consecuencias:
+1. `_apply_decision` escribe `val01_compiles=True` en el `Patch` para
+   parches cuyo check nunca corrió. El dashboard reporta "100% válidos"
+   cuando en realidad son 100% no verificados.
+2. La métrica `syntactic_valid` en `metrics.py` suma al numerador y
+   denominador todos los parches sin distinguir — infla la tasa.
+3. Si Chapter VI reporta este KPI, incluye datos basura.
+
+### Alternativas consideradas
+
+**Opción 1 — `tsc --noEmit --isolatedModules --skipLibCheck <file>`**:
+canónico, atrapa errores de tipo (`const x: number = "foo"`), pero
+necesita `tsc` + `tsconfig.json` + Node runtime en el container. Sin
+`--isolatedModules` `tsc` levanta todo el grafo del proyecto, y errores
+de tipo en código no tocado por el LLM poisonan VAL-01.
+
+**Opción 2 — esbuild transform (parse-only)**: nativo TS/TSX, sub-100ms,
+no necesita `tsconfig.json`, binario standalone de 10 MB. Solo
+sintaxis, no tipos — pero es exactamente lo que ya hace `_check_python`
+(`ast.parse`), que también es parse-only. Simetría con la invariante
+que ya tenemos para Python.
+
+**Opción 3 — híbrido (esbuild primario + tsc opcional)**: overkill para
+hoy; agrega dos columnas al modelo para rastrear ambos resultados.
+
+### Decisión
+
+**Opción 2.** El usuario confirmó ("fix it"). Razones:
+
+1. **Simetría con Python**: ambos checks responden "¿esto parsea?". Si
+   mañana queremos chequeo de tipos para Python también agregamos
+   mypy, no antes.
+2. **GATE-02 cubre lo semántico**: si el parche rompe el comportamiento,
+   la regla original vuelve a disparar o Semgrep encuentra el bug nuevo
+   en el patched code.
+3. **Costo operacional menor**: esbuild es un binario standalone de 10
+   MB (vs tsc que arrastra Node + ~100 MB de npm).
+4. **Sin dependencia de `tsconfig.json`**: funciona en cualquier repo
+   TS sin asumir estructura.
+
+Para la Parte B: convertir `ValidationResult.compiles` en `bool | None`
+y propagar la convención "`is False` → descartar, `None` → no bloquear
+y no contar en métricas, `True` → pasó limpio".
+
+### Costo asumido
+
+- Cambio en `ValidationResult`: campo `compiles: bool` → `bool | None`.
+  Compatible: el modelo `Patch.val01_compiles` ya era `Mapped[bool |
+  None]` (no requiere migración).
+- `_check_compiles` para lenguajes no soportados → `None, "no validator
+  wired for language ..."` en vez de `True, None`. Logueo degradado a
+  `info` (antes `info` también — comportamiento operacional idéntico).
+- `_check_node` cuando falta Node → `None, "toolchain not available"`.
+- Nuevo `_check_typescript` usando esbuild (o `npx --no-install
+  esbuild` como fallback), con `--loader=ts` o `--loader=tsx` según
+  extensión del archivo.
+- `validate_patch` ahora tiene tres ramas en vez de dos para el
+  resultado del check (True/False/None en vez del binario anterior).
+- `metrics.py`:
+  - `_compute_kpis` separa `syntactic_verified` (parches donde
+    `val01_compiles IS NOT NULL`) como denominador de `syntactic_valid`
+    y `functional_adequate`. `rule_cleared_proxy_rate` sigue usando
+    todos los parches propuestos (su check sí corrió siempre).
+  - `_compute_breakdown` aplica la misma política por engine (SAST/SCA).
+- `Dockerfile`: nueva capa que descarga esbuild 0.24.0 desde npm
+  registry (`@esbuild/linux-x64` tarball) a `/usr/local/bin/esbuild`.
+  Capa cacheable; impacto en tamaño ~10 MB.
+- Tests nuevos:
+  - `test_unknown_language_returns_none_not_true` (reemplaza al
+    anterior que esperaba `True`).
+  - `test_valid_typescript_patch_compiles` (skip si no hay esbuild).
+  - `test_broken_typescript_patch_fails_compile` (skip si no hay
+    esbuild).
+  - `test_typescript_tsx_file_uses_tsx_loader` (skip si no hay
+    esbuild).
+  - `test_missing_toolchain_returns_none_not_true` (monkeypatch de
+    `shutil.which`).
+  - `test_metrics_excludes_unverified_compile_from_syntactic_valid`
+    (patch con `val01_compiles=None` no cae en el denominador del KPI).
+
+### Impacto en métricas
+
+Antes del fix:
+- Repo TS puro con 10 parches propuestos → `syntactic_valid` = 0% (porque
+  `node --check` rechaza todo). Falso negativo total.
+- Repo con lenguaje no soportado + 5 parches → `syntactic_valid` = 100%
+  por mentira (el check nunca corrió). Falso positivo total.
+
+Después del fix:
+- Repo TS puro con esbuild instalado → `syntactic_valid` refleja la
+  tasa real de sintaxis válida producida por el LLM.
+- Repo con lenguaje no soportado → `syntactic_valid` tiene denominador
+  0 y el campo `value` es `null` (el KpiCard ya renderiza "—" para
+  null, desde ítem 5). Honestidad sobre "no data".
+
+### Deudas asumidas
+
+- No verificamos **tipos TypeScript** (solo sintaxis). Esto queda
+  consistente con Python (que tampoco verifica tipos). Si en Chapter
+  VI vemos un patrón de errores de tipo introducidos por el LLM, la
+  mitigación natural es agregar un segundo gate `val01_types_pass`.
+- No corremos re-chequeo retroactivo sobre `Patch`es históricos con
+  `val01_compiles=False` que podrían haber sido falsos negativos. Para
+  Chapter VI reporto el bug como fecha de corte y presento solo las
+  métricas post-fix. Es menos ruido que ensuciar los datos con una
+  recomputación.
+
+### Cómo lo verifiqué
+
+- `pytest tests/test_validator.py` — 6 pasan, 3 skipped (TS tests
+  skippean si no hay esbuild en el PATH).
+- `pytest tests/test_dashboard_api.py` — 23/23 pasan, incluyendo el
+  nuevo que inserta un `val01_compiles=None` y confirma que no entra
+  al denominador.
+- Suite backend completa: **167 passed, 14 skipped** (vs 166/11 antes).
+- Ruff: 127 errores (vs 129 antes del ítem — bajamos 2 por limpieza
+  colateral al reescribir `_check_node`).

@@ -424,6 +424,40 @@ def test_metrics_denominator_excludes_abstentions(client, seeded, db):
     assert syntactic["value"] == 100.0
 
 
+def test_metrics_excludes_unverified_compile_from_syntactic_valid(client, seeded, db):
+    """RF-VAL-01: patches with val01_compiles=None (toolchain missing or
+    unsupported language) must NOT be counted in `syntactic_valid` — they
+    represent "not verified", not "verified pass". Previously the validator
+    lied and returned True for unknown languages, inflating this KPI."""
+    f = seeded["findings"][2]
+    unverified = Patch(
+        finding_id=f.id,
+        can_fix=True,
+        cwe="CWE-79",
+        explanation="patched",
+        fixed_code="puts 'hi'",
+        change_summary="",
+        confidence=0.9,
+        residual_risk="",
+        state=PatchState.validated,
+        llm_model="qwen2.5-coder:3b",
+        val01_compiles=None,  # the KEY distinction
+        gate02_rule_cleared=True,
+        gate02_diff_in_scope=True,
+    )
+    db.add(unverified)
+    db.commit()
+
+    body = client.get("/api/v1/metrics").json()
+    syntactic = next(k for k in body["kpis"] if k["key"] == "syntactic_valid")
+    # 2 seeded verified patches contribute; the None-valued one does NOT
+    assert syntactic["denominator"] == 2, (
+        f"Unverified patch leaked into denominator: {syntactic['denominator']}"
+    )
+    assert syntactic["numerator"] == 2
+    assert syntactic["value"] == 100.0
+
+
 def test_metrics_breakdown_uses_renamed_proxy_field(client, seeded):
     body = client.get("/api/v1/metrics").json()
     # Each row has rule_cleared_proxy_pct (replacing the old tp_pct name)
