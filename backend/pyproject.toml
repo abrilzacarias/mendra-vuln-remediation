@@ -21,6 +21,7 @@ dependencies = [
     "pydantic-settings==2.6.1",
     "structlog==24.4.0",
     "semgrep==1.99.0; platform_system != 'Windows'",
+    "cryptography==43.0.3",
 ]
 
 [project.optional-dependencies]

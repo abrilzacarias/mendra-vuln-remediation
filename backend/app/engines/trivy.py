@@ -89,6 +89,8 @@ def parse_finding(
     dependency_id: str,
     repo_root: str | Path | None = None,
 ) -> Finding:
+    from app.engines.fingerprint import trivy_fingerprint
+
     cwe_id = _first_cwe(vuln.get("CweIDs") or [])
     target = vuln.get("_target", "")
     pkg_name = vuln.get("PkgName", "")
@@ -108,6 +110,7 @@ def parse_finding(
         end_line=end_line,
         language=vuln.get("_ecosystem"),
         raw_output=vuln,
+        fingerprint=trivy_fingerprint(vuln),
     )
 
 

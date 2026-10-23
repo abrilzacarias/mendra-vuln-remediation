@@ -74,8 +74,8 @@ export function MetricsPage() {
                     {row.engine}{" "}
                     <span className="mu">· {row.engine === "SAST" ? t("metrics.sastSubtitle") : t("metrics.scaSubtitle")}</span>
                   </span>
-                  <span className="mono">{formatPct(row.tp_pct, num)}</span>
-                  <span className="mono">{formatPct(row.tn_pct, num)}</span>
+                  <span className="mono">{formatPct(row.rule_cleared_proxy_pct, num)}</span>
+                  <span className="mono">{formatPct(row.tn_pct ?? null, num)}</span>
                   <span className="mono">{formatPct(row.syntactic_pct, num)}</span>
                   <span className="mono">{formatPct(row.functional_pct, num)}</span>
                   <span className="mono">{formatSeconds(row.median_time_seconds)}</span>
@@ -100,21 +100,32 @@ export function MetricsPage() {
 function KpiCard({ k }: { k: KpiValue }) {
   const { t, num } = useI18n();
   const label = t(`metrics.kpis.${k.key}`);
-  const caption = t(`metrics.kpis.caption_${k.key}`);
-  const value = k.unit === "percent"
-    ? `${num(k.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
-    : formatSeconds(k.value);
+  const captionFromDict = t(`metrics.kpis.caption_${k.key}`);
+  // Prefer the backend's own `note` when present (it carries the authoritative
+  // denominator explanation); fall back to the i18n caption.
+  const caption = k.note || captionFromDict;
+  // null means "metric is not computable yet" — render as "—" instead of 0%.
+  const value = k.value === null
+    ? "—"
+    : k.unit === "percent"
+      ? `${num(k.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+      : formatSeconds(k.value);
+  const counts =
+    typeof k.numerator === "number" && typeof k.denominator === "number" && k.denominator > 0
+      ? `${k.numerator} / ${k.denominator}`
+      : null;
   return (
     <div className="card kpi">
       <span className="lab">{label}</span>
       <span className="big mono">{value}</span>
+      {counts && <span className="mu mono" style={{ fontSize: 11 }}>{counts}</span>}
       <span className="mu" style={{ fontSize: 12 }}>{caption}</span>
     </div>
   );
 }
 
-function formatPct(v: number, num: ReturnType<typeof useI18n>["num"]): string {
-  if (v === 0) return "—";
+function formatPct(v: number | null, num: ReturnType<typeof useI18n>["num"]): string {
+  if (v === null || v === 0) return "—";
   return `${num(v, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
 }
 

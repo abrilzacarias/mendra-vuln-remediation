@@ -16,7 +16,7 @@ from app.engines import semgrep as semgrep_engine
 from app.engines import trivy as trivy_engine
 from app.models.dependency import Dependency
 from app.models.event_log import EventLog
-from app.models.finding import Finding, FindingEngine
+from app.models.finding import Finding, FindingEngine, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
@@ -40,18 +40,32 @@ def scan_repository_task(
     commit_sha: str,
     branch: str,
     triggered_by: str = "manual",
+    received_at: str | None = None,
+    scan_run_id: str | None = None,
     mr_context: dict | None = None,
 ) -> dict:
     """Clone repo at commit_sha, run all three engines in parallel, persist findings.
 
     mr_context: optional {gitlab_project_id, merge_request_iid} — triggers VCS comment publication.
+    received_at: ISO-8601 timestamp captured by the webhook handler before
+    enqueue. Used as the cycle-time anchor (thesis §3.4); if omitted (manual
+    triggers, backfills), the ScanRun's started_at is used instead.
+    scan_run_id: optional pre-existing ScanRun created by the webhook (item 6).
+    When provided, the task promotes it from `queued` to `running`. When
+    omitted (manual triggers, legacy callers, tests), it creates a new one
+    inline — preserves backward compatibility.
     """
 
-    scan_run_id = _create_scan_run(repository_id, commit_sha, branch, triggered_by)
+    if scan_run_id is not None:
+        _start_queued_scan_run(scan_run_id)
+    else:
+        scan_run_id = _create_scan_run(
+            repository_id, commit_sha, branch, triggered_by, received_at=received_at,
+        )
 
     tmpdir = tempfile.mkdtemp(prefix="mendra_scan_")
     try:
-        _clone(repo_url, tmpdir, commit_sha)
+        _clone(repo_url, tmpdir, commit_sha, repository_id=repository_id)
         results = _run_engines_parallel(tmpdir)
         counts = _persist_all(scan_run_id, repository_id, results, repo_path=tmpdir)
 
@@ -98,7 +112,8 @@ def _run_engines_parallel(path: str) -> dict[str, Any]:
     tasks = {
         "semgrep": lambda: semgrep_engine.run_semgrep(path),
         "trivy": lambda: trivy_engine.run_trivy(path),
-        "gitleaks": lambda: gitleaks_engine.run_gitleaks(path),
+        # Classify current (patchable) vs history-only (needs rotation, not a patch)
+        "gitleaks": lambda: gitleaks_engine.classify_history_only(path),
     }
     results: dict[str, Any] = {"semgrep": [], "trivy": {}, "gitleaks": []}
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -125,7 +140,7 @@ def _persist_all(
     with get_session() as session:
         # Semgrep
         for raw in results.get("semgrep") or []:
-            f = semgrep_engine.parse_finding(raw, scan_run_id, repository_id)
+            f = semgrep_engine.parse_finding(raw, scan_run_id, repository_id, repo_path=repo_path)
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -178,6 +193,10 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     Returns {proposed, discarded} counts. Does not run VAL-01 / VAL-02 (Increment 4)."""
     counts = {"proposed": 0, "discarded": 0}
 
+    # Pre-compute "active fingerprints" for this repo in one query. The set is
+    # small (at most a few dozen in-flight patches per repo) so loading it once
+    # and checking in-memory is faster than N round-trips inside the loop.
+    active_fingerprints: dict[str, str] = {}  # fingerprint → canonical patch_id
     with get_session() as session:
         repo = session.get(Repository, repository_id)
         sr = session.get(ScanRun, scan_run_id)
@@ -189,17 +208,47 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
         for f in findings:
             _ = (f.id, f.severity, f.engine, f.file_path, f.start_line, f.end_line,
                  f.cwe_id, f.cwe_name, f.rule_id, f.message, f.language,
+                 f.fingerprint,
                  dict(f.raw_output) if f.raw_output else {})
         if config:
             _ = (config.severity_threshold,
                  list(config.exclusion_paths or []),
-                 list(config.excluded_rules or []))
+                 list(config.excluded_rules or []),
+                 config.output_language)
+
+        active_fingerprints = _load_active_fingerprints(session, repository_id)
         session.expunge_all()
 
+    # RF-LLM-01: honor the per-repo output language. Falls back to english
+    # when there is no Configuration row yet (fresh repo). The user_template
+    # already interpolates this; we were just never passing it.
+    output_language = (config.output_language or "english") if config else "english"
+
     kept = filter_findings(findings, config)
-    log.info("remediation.gate", total=len(findings), kept=len(kept))
+    log.info("remediation.gate", total=len(findings), kept=len(kept),
+             active_fingerprints=len(active_fingerprints))
 
     for finding in kept:
+        # RF-GATE-01: skip LLM inference if we already have an in-flight patch
+        # for the same bug (another scan on an unmerged commit, or a reviewer
+        # hasn't acted on `needs_review` yet). This prevents duplicate MRs and
+        # duplicate review workload.
+        if finding.fingerprint and finding.fingerprint in active_fingerprints:
+            previous_patch_id = active_fingerprints[finding.fingerprint]
+            _save_duplicate(finding, previous_patch_id)
+            counts["discarded"] += 1
+            continue
+
+        # Secrets that only exist in commit history cannot be "patched" — the
+        # code already does not contain them. The only valid remediation is to
+        # rotate the leaked credential upstream (git-filter-repo + rotate the
+        # key in the provider). Record this as an abstention with the specific
+        # reason so the dashboard can surface it; never send to the LLM.
+        if finding.history_only:
+            _save_rotation_needed(finding)
+            counts["discarded"] += 1
+            continue
+
         if finding.engine == FindingEngine.trivy:
             patch_dto = propose_sca_bump(finding, repo_path)
             unit_start = finding.start_line or 0
@@ -218,7 +267,13 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                 _save_discarded(finding.id, f"context error: {exc}")
                 counts["discarded"] += 1
                 continue
-            patch_dto = propose_patch(finding, unit.text)
+            # Scrub exposed secret literals from what the LLM sees. Gitleaks
+            # findings carry a real credential in the file; we persist it
+            # masked, but the LLM would otherwise get it in cleartext inside
+            # the target unit. Invariant 6 + minimising blast radius.
+            from app.remediation.redact import redact_secrets_for_llm
+            prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+            patch_dto = propose_patch(finding, prompt_unit, output_language=output_language)
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"
@@ -240,6 +295,12 @@ def _save_patch(
     original_unit: str | None = None,
 ) -> None:
     with get_session() as session:
+        # Snapshot the Finding's fingerprint onto the Patch so the gate can
+        # detect duplicates without joining through scan_run (which may expire).
+        finding_fp = None
+        f = session.get(Finding, finding_id)
+        if f is not None:
+            finding_fp = f.fingerprint
         p = Patch(
             finding_id=finding_id,
             can_fix=patch_dto.can_fix,
@@ -254,6 +315,8 @@ def _save_patch(
             original_unit=original_unit,
             state=PatchState.proposed if patch_dto.can_fix else PatchState.discarded,
             llm_model=settings.llm_model if source == "llm" else "sca_bumper",
+            finding_fingerprint=finding_fp,
+            prompt_tokens=getattr(patch_dto, "prompt_tokens", None),
         )
         session.add(p)
         session.flush()
@@ -301,6 +364,109 @@ def _save_discarded(finding_id: str, reason: str) -> None:
         log_event(session, "patch", p.id, "patch_discarded", {
             "finding_id": finding_id, "reason": reason,
         })
+        session.commit()
+
+
+_ROTATION_REASON = (
+    "credential leaked in git history and must be rotated at the provider "
+    "(and purged with git-filter-repo if required). Not patchable: the "
+    "current working tree no longer contains the literal, so there is no "
+    "code to rewrite."
+)
+
+
+def _save_rotation_needed(finding: Finding) -> None:
+    """Record a non-remediable Patch for a history-only secret.
+
+    The Patch is marked discarded (so VAL-02 and the publisher skip it) but
+    the residual_risk explains the real action: rotate the credential. The
+    dashboard can distinguish it from other discards via the event payload.
+    """
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding.id,
+            can_fix=False,
+            cwe=finding.cwe_id or "CWE-798",
+            residual_risk=_ROTATION_REASON,
+            state=PatchState.discarded,
+            llm_model="",  # no model was asked
+            change_summary="Rotate leaked credential (history-only)",
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_rotation_needed", {
+            "finding_id": finding.id,
+            "rule_id": finding.rule_id,
+            "file": finding.file_path,
+        })
+        # Also mark the Finding so the dashboard groups it under "awaiting
+        # rotation" rather than "pending remediation".
+        f = session.get(Finding, finding.id)
+        if f is not None:
+            f.state = FindingState.referred_to_review
+        session.commit()
+
+
+# ── RF-GATE-01 duplicate suppression ────────────────────────────────────────
+
+
+def _load_active_fingerprints(session, repository_id: str) -> dict[str, str]:
+    """Return {finding_fingerprint → canonical patch_id} for in-flight patches
+    on this repo. "In-flight" = `needs_review` (awaiting a reviewer), `validated`
+    (publisher task is about to open the MR) or `published` (MR open, not yet
+    merged — we don't poll GitLab so we assume MR survives until a scan proves
+    otherwise)."""
+    rows = (
+        session.query(Patch.finding_fingerprint, Patch.id)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(
+            Finding.repository_id == repository_id,
+            Patch.finding_fingerprint.isnot(None),
+            Patch.state.in_((
+                PatchState.needs_review,
+                PatchState.validated,
+                PatchState.published,
+            )),
+        )
+        .order_by(Patch.created_at.desc())
+        .all()
+    )
+    # If two patches share a fingerprint (shouldn't happen, but defensive) keep
+    # the most recent one — ordering above makes `[0]` canonical.
+    active: dict[str, str] = {}
+    for fp, patch_id in rows:
+        if fp and fp not in active:
+            active[fp] = patch_id
+    return active
+
+
+def _save_duplicate(finding: Finding, previous_patch_id: str) -> None:
+    """Create a marker Patch for a finding whose bug already has an active
+    patch chain. Keeps the Finding row (we still need to know the bug is
+    present) but routes it to the existing patch instead of re-inferring."""
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding.id,
+            can_fix=False,
+            cwe=finding.cwe_id or "",
+            residual_risk=f"duplicate of patch {previous_patch_id}; see that patch for the proposed fix",
+            change_summary="duplicate (RF-GATE-01)",
+            state=PatchState.discarded,
+            llm_model="",
+            finding_fingerprint=finding.fingerprint,
+            superseded_by_patch_id=previous_patch_id,
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_duplicate_suppressed", {
+            "finding_id": finding.id,
+            "fingerprint": finding.fingerprint,
+            "canonical_patch_id": previous_patch_id,
+            "rule_id": finding.rule_id,
+        })
+        f = session.get(Finding, finding.id)
+        if f is not None:
+            f.state = FindingState.referred_to_review
         session.commit()
 
 
@@ -365,9 +531,14 @@ def _apply_decision(patch_id: str, validation, regression, decision_result) -> N
         p.gate02_out_of_scope_paths = regression.out_of_scope_paths or []
 
         if decision_result.decision == Decision.auto_publish:
+            # Transient: the publisher task will promote this to `published` (or
+            # fall back to `needs_review` if opening the MR fails) within the
+            # same scan run — see _publish_patches_as_prs.
             p.state = PatchState.validated
         elif decision_result.decision == Decision.human_review:
-            p.state = PatchState.validated  # same state; publication just requires manual trigger
+            # RF-VAL-02 human-review path: the reviewer transitions this via
+            # POST /api/v1/patches/{id}/{publish,discard}.
+            p.state = PatchState.needs_review
         else:
             p.state = PatchState.rejected
 
@@ -459,6 +630,10 @@ def _publish_patches_as_prs(
             log.info("publish.opened_sca_batch", file=file_path, count=len(batch), mr_iid=mr_iid)
         except Exception as exc:
             log.error("publish.batch_failed", file=file_path, error=str(exc))
+            # RF-VAL-02: auto-publish failed → human must decide (retry via
+            # endpoint or discard). Leaving in `validated` would strand them.
+            for c in batch:
+                _mark_needs_review(c["patch_id"], reason=f"auto-publish MR failed: {exc}")
             counts["failed"] += 1
 
     # Individual MRs for SAST/secrets
@@ -470,6 +645,7 @@ def _publish_patches_as_prs(
             log.info("publish.opened", patch_id=c["patch_id"], mr_iid=mr_iid)
         except Exception as exc:
             log.error("publish.failed", patch_id=c["patch_id"], error=str(exc))
+            _mark_needs_review(c["patch_id"], reason=f"auto-publish MR failed: {exc}")
             counts["failed"] += 1
 
     return counts
@@ -579,6 +755,111 @@ def _mark_published(patch_id: str, mr_iid: int | None) -> None:
         session.commit()
 
 
+def _mark_needs_review(patch_id: str, reason: str) -> None:
+    """RF-VAL-02 fallback. Used when auto-publish fails: the patch stays
+    actionable (a human can retry via POST /publish or dismiss via /discard)
+    instead of silently stranding in `validated`."""
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p:
+            return
+        p.state = PatchState.needs_review
+        log_event(session, "patch", patch_id, "patch_needs_review", {"reason": reason})
+        session.commit()
+
+
+# ── manual publish/discard task (triggered from the API endpoint) ───────────
+
+
+@celery_app.task(bind=True, name="mendra.publish_single_patch")
+def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = None) -> dict:
+    """RF-VAL-02 human-review path. Opens an MR for a single patch after a
+    reviewer approved it via POST /api/v1/patches/{id}/publish.
+
+    The endpoint flipped the state `needs_review → validated` synchronously
+    (so a double-click is rejected by the DB). This task does the slow part
+    (clone + GitLab API). On success → `published`; on failure → back to
+    `needs_review` with a log event so the reviewer can retry.
+    """
+    from app.vcs.gitlab import GitLabClient
+
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p or p.state != PatchState.validated:
+            log.warning("publish_single.unexpected_state",
+                        patch_id=patch_id, state=(p.state.value if p else None))
+            return {"opened": 0}
+        finding = p.finding
+        scan_run = finding.scan_run
+        repo = scan_run.repository
+
+        candidate = {
+            "patch_id": p.id,
+            "file_path": finding.file_path,
+            "fixed_code": p.fixed_code,
+            "change_summary": p.change_summary,
+            "explanation": p.explanation,
+            "unit_start": p.unit_start_line,
+            "unit_end": p.unit_end_line,
+            "cwe": p.cwe,
+            "rule_id": finding.rule_id,
+            "pkg_name": (finding.raw_output or {}).get("PkgName", ""),
+            "installed_version": (finding.raw_output or {}).get("InstalledVersion", ""),
+            "fixed_version": (finding.raw_output or {}).get("FixedVersion", ""),
+        }
+        base_branch = scan_run.branch
+        is_sca = finding.engine == FindingEngine.trivy
+        repo_url = repo.url
+        repo_id_for_token = repo.id
+        commit_sha = scan_run.commit_sha
+        # The repo isn't on disk anymore; re-clone shallowly at the scan commit
+        # so we can splice `fixed_code` back into the real file content before
+        # posting it to GitLab (the LLM only ever saw the unit, never the file).
+        session.expunge_all()
+
+    # TODO(RF-SEC): source project_id from repo-persisted settings so this
+    # doesn't rely on parsing it out of mr_context, which isn't available for
+    # push-triggered scans in a human-approved publish.
+    import re
+    m = re.search(r"gitlab[^/]*/(.+?)(?:\.git)?$", repo_url)
+    if not m:
+        _mark_needs_review(patch_id, reason="repository URL not parseable for GitLab project id")
+        return {"opened": 0}
+    project_id = m.group(1)
+
+    from app.vcs.clone_url import strip_credentials, with_oauth_token
+
+    client = GitLabClient()
+    tmpdir = tempfile.mkdtemp(prefix="mendra-publish-")
+    try:
+        token = _lookup_clone_token(repo_id_for_token)
+        auth_url = with_oauth_token(repo_url, token) if token else repo_url
+        log.info("git.clone", url=strip_credentials(auth_url),
+                 commit=commit_sha, authenticated=bool(token))
+        git.Repo.clone_from(auth_url, tmpdir, depth=1, branch=base_branch)
+        try:
+            git.Repo(tmpdir).git.checkout(commit_sha)
+        except Exception:
+            pass
+        try:
+            if is_sca:
+                mr_iid = _publish_sca_batch(client, project_id, base_branch,
+                                            candidate["file_path"], [candidate], tmpdir)
+            else:
+                mr_iid = _publish_individual_patch(client, project_id, base_branch,
+                                                   candidate, tmpdir)
+            _mark_published(patch_id, mr_iid)
+            log.info("publish_single.opened",
+                     patch_id=patch_id, mr_iid=mr_iid, actor=actor_user_id)
+            return {"opened": 1, "mr_iid": mr_iid}
+        except Exception as exc:
+            log.error("publish_single.failed", patch_id=patch_id, error=str(exc))
+            _mark_needs_review(patch_id, reason=f"manual publish failed: {exc}")
+            return {"opened": 0, "error": str(exc)}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # ── VCS publication ──────────────────────────────────────────────────────────
 
 
@@ -639,29 +920,151 @@ def _format_mr_comment(findings: list[Finding]) -> str:
 # ── scan-run lifecycle helpers ───────────────────────────────────────────────
 
 
-def _create_scan_run(repository_id: str, commit_sha: str, branch: str, triggered_by: str) -> str:
+def _create_scan_run(
+    repository_id: str,
+    commit_sha: str,
+    branch: str,
+    triggered_by: str,
+    received_at: str | None = None,
+) -> str:
     with get_session() as session:
+        received_at_dt = _parse_iso(received_at)
         scan_run = ScanRun(
             repository_id=repository_id,
             commit_sha=commit_sha,
             branch=branch,
             triggered_by=triggered_by,
             status=ScanRunStatus.running,
+            received_at=received_at_dt,
         )
         session.add(scan_run)
         session.flush()
         scan_run_id = scan_run.id
         log_event(session, "scan_run", scan_run_id, "scan_started", {
             "commit_sha": commit_sha, "branch": branch, "triggered_by": triggered_by,
+            "received_at": received_at,
         })
         session.commit()
     return scan_run_id
 
 
-def _clone(repo_url: str, target_dir: str, commit_sha: str) -> None:
-    log.info("git.clone", url=repo_url, commit=commit_sha)
-    repo = git.Repo.clone_from(repo_url, target_dir, no_single_branch=True)
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def create_queued_scan_run(
+    session,
+    repository_id: str,
+    commit_sha: str,
+    branch: str,
+    triggered_by: str,
+    received_at: datetime,
+) -> str:
+    """RF-WHK: create a `queued` ScanRun from inside the webhook handler.
+
+    Takes the request-scoped SQLAlchemy session (FastAPI's `Depends(get_db)`
+    rather than opening its own, so tests that override `get_db` see the
+    insert and so the webhook's DB operations all commit atomically together.
+
+    This is the pre-task half of the lifecycle introduced by item 6. The
+    webhook creates the row (with received_at captured BEFORE Celery pickup),
+    and `scan_repository_task` later promotes it to `running`. The DB-level
+    UniqueConstraint on (repository_id, commit_sha) raises IntegrityError if
+    a second webhook races in with the same commit — the caller catches it
+    and returns "already queued" idempotently.
+    """
+    scan_run = ScanRun(
+        repository_id=repository_id,
+        commit_sha=commit_sha,
+        branch=branch,
+        triggered_by=triggered_by,
+        status=ScanRunStatus.queued,
+        received_at=received_at,
+        # started_at defaults to utcnow at insert time; it is overwritten
+        # with the real pickup moment in _start_queued_scan_run below.
+    )
+    session.add(scan_run)
+    session.flush()
+    scan_run_id = scan_run.id
+    log_event(session, "scan_run", scan_run_id, "scan_queued", {
+        "commit_sha": commit_sha, "branch": branch, "triggered_by": triggered_by,
+        "received_at": received_at.isoformat(),
+    })
+    session.commit()
+    return scan_run_id
+
+
+def delete_scan_run(session, scan_run_id: str) -> None:
+    """Rollback helper: if Celery.delay() fails AFTER create_queued_scan_run,
+    the webhook calls this to avoid leaving a ghost `queued` row forever."""
+    sr = session.get(ScanRun, scan_run_id)
+    if sr is not None:
+        session.delete(sr)
+        session.commit()
+
+
+def _start_queued_scan_run(scan_run_id: str) -> None:
+    """Called by the task when it picks up a webhook-created ScanRun. Promotes
+    queued → running and stamps started_at with the real pickup moment."""
+    with get_session() as session:
+        sr = session.get(ScanRun, scan_run_id)
+        if sr is None:
+            # Shouldn't happen in practice (we just created it), but guard
+            # against a race with delete_scan_run from a rolled-back webhook.
+            raise RuntimeError(f"ScanRun {scan_run_id} not found when starting")
+        sr.status = ScanRunStatus.running
+        sr.started_at = datetime.now(timezone.utc)
+        log_event(session, "scan_run", scan_run_id, "scan_started", {
+            "commit_sha": sr.commit_sha, "branch": sr.branch,
+            "triggered_by": sr.triggered_by,
+        })
+        session.commit()
+
+
+def _clone(repo_url: str, target_dir: str, commit_sha: str,
+           repository_id: str | None = None) -> None:
+    """Clone a repo. For private GitLab repos, injects a user's OAuth token
+    into the URL (`oauth2:<token>@host`) so the clone can authenticate.
+
+    The token is pulled from the first user that registered this Repository
+    (the `user_repositories` join). Public repos still work when no user is
+    linked — we just clone without credentials.
+
+    Never logs the authenticated URL — only the sanitized version.
+    """
+    from app.vcs.clone_url import strip_credentials, with_oauth_token
+
+    token = _lookup_clone_token(repository_id) if repository_id else None
+    auth_url = with_oauth_token(repo_url, token) if token else repo_url
+    log.info("git.clone", url=strip_credentials(auth_url), commit=commit_sha,
+             authenticated=bool(token))
+    repo = git.Repo.clone_from(auth_url, target_dir, no_single_branch=True)
     repo.git.checkout(commit_sha)
+
+
+def _lookup_clone_token(repository_id: str) -> str | None:
+    """Return the GitLab access token of a user authorized to clone this repo.
+
+    Picks the most recently logged-in user that registered the repo; falls
+    back to any linked user. Returns None if no user is linked yet (which
+    means the repo was created out-of-band — only public clones will work)."""
+    from sqlalchemy import select
+    from app.models.user import User, user_repositories
+
+    with get_session() as session:
+        row = session.execute(
+            select(User.gitlab_access_token)
+            .join(user_repositories, user_repositories.c.user_id == User.id)
+            .where(user_repositories.c.repository_id == repository_id)
+            .order_by(User.last_login_at.desc().nulls_last())
+            .limit(1)
+        ).first()
+        return row[0] if row else None
 
 
 def _complete_scan_run(scan_run_id: str, finding_count: int) -> None:

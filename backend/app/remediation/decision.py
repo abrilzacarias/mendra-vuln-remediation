@@ -32,6 +32,9 @@ class DecisionResult:
     reasons: list[str]
 
 
+# Canonical thesis thresholds (RF-VAL-02). Overridden per-repo via
+# Configuration.confidence_threshold; a NULL/zero override falls back here
+# so the default lives in exactly one place.
 DEFAULT_AUTO_CONFIDENCE = 0.85  # at/above → auto-publish if gates pass
 DEFAULT_MIN_CONFIDENCE = 0.5    # below → discard without human review
 
@@ -43,7 +46,8 @@ def decide(
     config: Configuration | None = None,
 ) -> DecisionResult:
     """Apply the decision matrix. See the state-machine notes below for the full table."""
-    auto_threshold = (config.confidence_threshold if config else None) or DEFAULT_AUTO_CONFIDENCE
+    override = config.confidence_threshold if config else None
+    auto_threshold = override if override else DEFAULT_AUTO_CONFIDENCE
     min_threshold = DEFAULT_MIN_CONFIDENCE
 
     reasons: list[str] = []

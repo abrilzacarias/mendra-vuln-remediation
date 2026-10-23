@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.auth import current_user
+from app.api.dashboard import _check_state_for, _humanize_relative  # noqa: F401
 from app.api.findings import _patch_to_detail
-from app.api.dashboard import _humanize_relative, _check_state_for  # noqa: F401
 from app.core.database import get_db
+from app.core.telemetry import log_event
 from app.models.finding import Finding
 from app.models.patch import Patch, PatchState
 from app.models.user import User
@@ -19,6 +22,8 @@ from app.schemas.dashboard import (
     PullRequestSummary,
     SeverityCounts,
 )
+
+log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1", tags=["patches"])
 
@@ -33,6 +38,92 @@ def get_patch(
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
     return _patch_to_detail(p)
+
+
+# ── RF-VAL-02 human-review path ─────────────────────────────────────────────
+
+
+class _DiscardBody(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+@router.post("/patches/{patch_id}/publish", status_code=202)
+def approve_and_publish_patch(
+    patch_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer approves a `needs_review` patch for publication.
+
+    Flips state to `validated` SYNCHRONOUSLY inside this request (so a
+    second concurrent click sees the wrong state and gets 409), then
+    enqueues the Celery task that opens the GitLab MR.
+    """
+    p = db.get(Patch, patch_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    if p.state != PatchState.needs_review:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Patch is in state '{p.state.value}', not 'needs_review'",
+        )
+
+    p.state = PatchState.validated
+    log_event(db, "patch", patch_id, "patch_approved_by_human", {
+        "actor_user_id": user.id,
+        "actor_username": user.username,
+    })
+    db.commit()
+
+    # Imported inside the handler so the API module stays import-time independent
+    # of Celery (keeps test startup fast and lets us mock the task easily).
+    from app.worker.tasks import publish_single_patch_task
+
+    try:
+        publish_single_patch_task.delay(patch_id=patch_id, actor_user_id=user.id)
+    except Exception as exc:
+        # Broker is down — roll the state back so the reviewer can retry
+        # instead of being stuck with a `validated` patch nobody will touch.
+        p.state = PatchState.needs_review
+        log_event(db, "patch", patch_id, "patch_publish_enqueue_failed", {
+            "actor_user_id": user.id, "error": str(exc),
+        })
+        db.commit()
+        log.error("patches.publish_enqueue_failed", patch_id=patch_id, error=str(exc))
+        raise HTTPException(status_code=503, detail="Could not enqueue publish task") from exc
+
+    return {"status": "queued", "patch_id": patch_id}
+
+
+@router.post("/patches/{patch_id}/discard", status_code=200)
+def discard_patch(
+    patch_id: str,
+    body: _DiscardBody | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer rejects a `needs_review` patch.
+
+    Reason is optional (D1 decision in Phase 1 item 2 log): we trade richer
+    audit data for a lower-friction UX; reviewers can still write one in."""
+    p = db.get(Patch, patch_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    if p.state != PatchState.needs_review:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Patch is in state '{p.state.value}', not 'needs_review'",
+        )
+
+    reason = (body.reason if body else None) or ""
+    p.state = PatchState.discarded
+    log_event(db, "patch", patch_id, "patch_discarded_by_human", {
+        "actor_user_id": user.id,
+        "actor_username": user.username,
+        "reason": reason,
+    })
+    db.commit()
+    return {"status": "discarded", "patch_id": patch_id}
 
 
 _SEVERITY_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}

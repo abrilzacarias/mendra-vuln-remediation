@@ -46,6 +46,16 @@ export const findingsApi = {
 
 export const patchesApi = {
   get: (id: string) => api.get<PatchDetail>(`/api/v1/patches/${id}`),
+  publish: (id: string) =>
+    api.post<{ status: string; patch_id: string }>(
+      `/api/v1/patches/${id}/publish`,
+      {}
+    ),
+  discard: (id: string, reason?: string) =>
+    api.post<{ status: string; patch_id: string }>(
+      `/api/v1/patches/${id}/discard`,
+      reason ? { reason } : {}
+    ),
 };
 
 export const pullRequestsApi = {

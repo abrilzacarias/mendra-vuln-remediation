@@ -15,7 +15,13 @@ class PatchState(str, Enum):
 
     - proposed: LLM returned a can_fix=true patch, awaiting VAL-01 + GATE-02 (Inc 4).
     - discarded: can_fix=false, LLM failure, context too large, or RF-GATE-01 rejected.
-    - validated: passed VAL-01 + GATE-02 (Inc 4).
+    - validated: gates passed and `auto_publish` was selected — the publisher
+      task will open an MR shortly (transient; terminates in `published` or,
+      on open-MR failure, falls back to `needs_review`).
+    - needs_review: gates passed but RF-VAL-02 refers to a human
+      (confidence below auto-publish threshold, tests failed, or auto-publish
+      MR open failed). A reviewer either approves (→ validated → published) or
+      discards (→ discarded) via `POST /api/v1/patches/{id}/{publish,discard}`.
     - published: PR opened on the repository (Inc 4).
     - rejected: validation failed (Inc 4).
     """
@@ -23,6 +29,7 @@ class PatchState(str, Enum):
     proposed = "proposed"
     discarded = "discarded"
     validated = "validated"
+    needs_review = "needs_review"
     published = "published"
     rejected = "rejected"
 
@@ -69,6 +76,25 @@ class Patch(Base, TimestampMixin):
     # Publication tracking
     published_mr_iid: Mapped[int | None] = mapped_column(nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Ollama `prompt_eval_count` for the invocation that produced this Patch.
+    # Lets Chapter VI answer "how saturated was the context window on failed
+    # vs successful patches?". Null for pre-item-9 rows, SCA-bumper patches,
+    # and other non-LLM paths (duplicate markers, abstentions from gate).
+    prompt_tokens: Mapped[int | None] = mapped_column(nullable=True)
+
+    # RF-GATE-01 — snapshot of the originating finding's fingerprint. Kept here
+    # (not just via join to Finding) so the gate can detect duplicates without
+    # loading the Finding of a different scan_run. Also lets a `superseded_by`
+    # patch chain stay queryable after old scan_runs expire.
+    finding_fingerprint: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    # When another scan rediscovers the same bug while this patch is still
+    # active (needs_review / validated / published), the new attempt is NOT
+    # sent to the LLM; instead a marker Patch is created pointing here so the
+    # dashboard can group duplicates under the canonical patch.
+    superseded_by_patch_id: Mapped[str | None] = mapped_column(
+        ForeignKey("patches.id"), nullable=True
+    )
 
     finding: Mapped[Finding] = relationship(back_populates="patches")
 

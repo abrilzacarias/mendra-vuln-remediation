@@ -47,5 +47,12 @@ class Settings(BaseSettings):
     # Signed session cookie. Change in production.
     session_secret: str = "dev-session-secret-change-in-production"
 
+    # RF-SEC-01 — Fernet key for OAuth tokens at rest. If empty, app/core/
+    # crypto.py falls back to a key derived from `secret_key` (dev only — the
+    # repo-published secret_key is not confidential). Production MUST set
+    # TOKEN_ENCRYPTION_KEY to a 32-byte url-safe-base64 Fernet key:
+    #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    token_encryption_key: str = ""
+
 
 settings = Settings()

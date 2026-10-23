@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { findingsApi } from "../api/endpoints";
+import { findingsApi, patchesApi } from "../api/endpoints";
 import type { FindingDetail, PatchDetail } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { DiffView } from "../components/DiffView";
@@ -140,8 +140,8 @@ export function FindingDetailPage() {
                     {t("findingDetail.viewPr", { iid: latest.published_mr_iid })}
                   </Link>
                 )}
-                {latest.state === "validated" && !latest.published_mr_iid && (
-                  <button type="button" className="btn pri w">{t("findingDetail.approvePr")}</button>
+                {latest.state === "needs_review" && !latest.published_mr_iid && (
+                  <ReviewActions patchId={latest.id} onDone={reload} />
                 )}
                 <button type="button" className="btn sm gh">{t("findingDetail.regenerate")}</button>
                 <button type="button" className="btn sm gh">{t("findingDetail.markFalsePositive")}</button>
@@ -288,11 +288,72 @@ function engineLabel(engine: string, t: ReturnType<typeof useI18n>["t"]): string
 
 function patchStateHuman(state: string, t: ReturnType<typeof useI18n>["t"]): string {
   switch (state) {
-    case "validated": return t("patchState.readyLong");
-    case "published": return t("patchState.publishedLong");
-    case "proposed":  return t("patchState.generatingLong");
-    default:          return state;
+    case "validated":    return t("patchState.readyLong");
+    case "published":    return t("patchState.publishedLong");
+    case "proposed":     return t("patchState.generatingLong");
+    case "needs_review": return t("patchState.needsReviewLong");
+    case "discarded":    return t("patchState.discardedLong");
+    default:             return state;
   }
+}
+
+function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState<"approve" | "discard" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function approve() {
+    setBusy("approve");
+    setError(null);
+    try {
+      await patchesApi.publish(patchId);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("findingDetail.approveFailed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function discard() {
+    if (!window.confirm(t("findingDetail.discardConfirm"))) return;
+    setBusy("discard");
+    setError(null);
+    try {
+      await patchesApi.discard(patchId);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("findingDetail.discardFailed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        className="btn pri w"
+        disabled={busy !== null}
+        onClick={approve}
+      >
+        {busy === "approve" ? t("findingDetail.approveInFlight") : t("findingDetail.approvePr")}
+      </button>
+      <button
+        type="button"
+        className="btn sm gh"
+        disabled={busy !== null}
+        onClick={discard}
+      >
+        {busy === "discard" ? t("findingDetail.discardInFlight") : t("findingDetail.discardPatch")}
+      </button>
+      {error && (
+        <div className="mu" role="alert" style={{ fontSize: 12, color: "#FF8CA0" }}>
+          {error}
+        </div>
+      )}
+    </>
+  );
 }
 
 function humanizeEvent(event: string, t: ReturnType<typeof useI18n>["t"]): string {

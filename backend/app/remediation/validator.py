@@ -2,6 +2,9 @@
 
 Writes the patch to a scratch copy of the file and checks:
   1. compiles: does the file at least parse/compile under its language toolchain?
+     None (not True) means the check could not be run — unknown language or
+     missing toolchain. The decision matrix in RF-VAL-02 treats None as
+     "not verified", so it does NOT get counted in `syntactic_valid` metrics.
   2. tests_pass: does the associated test still pass? (best-effort; if no test is
      found we return None, which VAL-02 interprets as "neutral — do not block").
 
@@ -13,6 +16,7 @@ finding, and we don't want to block every patch on that.
 from __future__ import annotations
 
 import ast
+import os
 import shutil
 import subprocess
 import tempfile
@@ -29,7 +33,11 @@ log = structlog.get_logger()
 
 @dataclass
 class ValidationResult:
-    compiles: bool
+    # None = check did not run (unknown language, missing toolchain). The decision
+    # matrix in app/remediation/decision.py distinguishes `is False` (fail → discard)
+    # from None (unverified → do not block), and `app/api/metrics.py` excludes None
+    # from `syntactic_valid` numerator/denominator to keep the KPI honest.
+    compiles: bool | None
     tests_pass: bool | None  # None = no applicable test found
     error: str | None = None
 
@@ -68,8 +76,13 @@ def validate_patch(
             return ValidationResult(compiles=True, tests_pass=None)
 
         compiles, compile_err = _check_compiles(target, language)
-        if not compiles:
+        # Three-valued: False = toolchain rejected the file (discard), None =
+        # toolchain missing / language unsupported (do not block, do not count
+        # in `syntactic_valid`), True = parsed cleanly.
+        if compiles is False:
             return ValidationResult(compiles=False, tests_pass=None, error=compile_err)
+        if compiles is None:
+            return ValidationResult(compiles=None, tests_pass=None, error=compile_err)
 
         if not run_tests:
             return ValidationResult(compiles=True, tests_pass=None)
@@ -81,20 +94,21 @@ def validate_patch(
 # ── compile check ───────────────────────────────────────────────────────────
 
 
-def _check_compiles(file_path: Path, language: str) -> tuple[bool, str | None]:
-    """Return (compiles, error_message)."""
+def _check_compiles(file_path: Path, language: str) -> tuple[bool | None, str | None]:
+    """Return (compiles, error_message). `None` = check could not be run."""
     if language in ("python", "py"):
         return _check_python(file_path)
-    if language in ("javascript", "js", "typescript", "ts"):
-        return _check_node(file_path)
-    # Unknown language: skip the check (optimistic — don't block the pipeline on
-    # unsupported languages). GATE-02 still runs the originating rule, which
-    # catches semantic breakage.
-    log.info("validator.unknown_language", language=language)
-    return True, None
+    if language in ("typescript", "ts", "tsx"):
+        return _check_typescript(file_path)
+    if language in ("javascript", "js", "jsx"):
+        return _check_javascript(file_path)
+    # Unknown language: refuse to lie. Previously this returned True, which
+    # inflated `syntactic_valid` metrics with patches whose check never ran.
+    log.info("validator.skipped_unknown_language", language=language)
+    return None, f"no validator wired for language '{language}'"
 
 
-def _check_python(file_path: Path) -> tuple[bool, str | None]:
+def _check_python(file_path: Path) -> tuple[bool | None, str | None]:
     try:
         source = file_path.read_text(encoding="utf-8")
         ast.parse(source)
@@ -105,10 +119,13 @@ def _check_python(file_path: Path) -> tuple[bool, str | None]:
         return False, f"compile error: {exc}"
 
 
-def _check_node(file_path: Path) -> tuple[bool, str | None]:
+def _check_javascript(file_path: Path) -> tuple[bool | None, str | None]:
+    """Parse-only check via `node --check`. Equivalent of ast.parse for JS."""
     if shutil.which("node") is None:
         log.warning("validator.node_not_found")
-        return True, None  # don't block the pipeline on a missing optional toolchain
+        # Previously returned True (lie). None signals "not verified" so the
+        # decision matrix can treat it neutrally and the metrics exclude it.
+        return None, "toolchain not available: node"
     try:
         result = subprocess.run(
             ["node", "--check", str(file_path)],
@@ -119,6 +136,49 @@ def _check_node(file_path: Path) -> tuple[bool, str | None]:
         return False, result.stderr.strip()[:500]
     except Exception as exc:
         return False, f"node check failed: {exc}"
+
+
+def _check_typescript(file_path: Path) -> tuple[bool | None, str | None]:
+    """Parse-only check for TS/TSX via esbuild transform.
+
+    Symmetric with `_check_python` (ast.parse): confirms the LLM produced
+    syntactically valid TypeScript. Type errors are out of scope here — a
+    semantic bug introduced by the fix is caught by GATE-02 (originating-rule
+    re-run), not VAL-01.
+
+    `node --check` rejects valid TS as a SyntaxError (unexpected ':'), so the
+    previous code falsely discarded every TypeScript patch. esbuild has native
+    TS lexing and does not need a tsconfig.json.
+    """
+    esbuild = shutil.which("esbuild")
+    if esbuild is None:
+        # Fall back to `npx esbuild` if a local Node install happens to have it
+        if shutil.which("npx") is None:
+            log.warning("validator.esbuild_not_found")
+            return None, "toolchain not available: esbuild"
+        esbuild_cmd = ["npx", "--no-install", "esbuild"]
+    else:
+        esbuild_cmd = [esbuild]
+
+    loader = "tsx" if file_path.suffix == ".tsx" else "ts"
+    try:
+        # --log-level=silent silences the "warnings only" prefix we don't want
+        # in the DB. --bundle=false (default) keeps us at parse-level.
+        result = subprocess.run(
+            [*esbuild_cmd, f"--loader={loader}", "--log-level=error", str(file_path)],
+            capture_output=True, text=True, timeout=15,
+            stdin=subprocess.DEVNULL,
+            # Direct stdout to /dev/null equivalent — we only care about the
+            # exit code and stderr; the transformed JS is noise here.
+            env={**os.environ, "NO_COLOR": "1"},
+        )
+        if result.returncode == 0:
+            return True, None
+        return False, result.stderr.strip()[:500] or "esbuild rejected the file"
+    except FileNotFoundError:
+        return None, "toolchain not available: esbuild"
+    except Exception as exc:
+        return False, f"esbuild check failed: {exc}"
 
 
 # ── test run (best-effort) ──────────────────────────────────────────────────

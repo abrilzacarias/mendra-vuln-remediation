@@ -225,3 +225,242 @@ def test_remediation_discards_when_context_file_missing(seeded, session_factory)
     # Both findings had their files missing → discarded without calling LLM
     assert counts["discarded"] >= 2
     assert mock_llm.call_count == 0
+
+
+def test_history_only_findings_skip_llm_and_record_rotation(seeded, session_factory, tmp_path):
+    """A Gitleaks finding flagged history_only=True must NOT reach the LLM.
+    The orchestrator records a non-remediable Patch with a rotation message."""
+    s = session_factory()
+    repo_id = seeded["repository_id"]
+    sr_id = seeded["scan_run_id"]
+    gl = Finding(
+        scan_run_id=sr_id, repository_id=repo_id,
+        engine=FindingEngine.gitleaks, rule_id="stripe-access-token",
+        cwe_id="CWE-798", severity=FindingSeverity.high,
+        message="Historical Stripe token",
+        file_path="config.py", start_line=1, end_line=1,
+        language=None, raw_output={}, history_only=True,
+    )
+    s.add(gl)
+    s.commit()
+    gl_id = gl.id
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        # Return a real Patch DTO (not a MagicMock) so the OTHER findings in
+        # `seeded` (SAST, SCA) persist cleanly. We only care here that the
+        # history-only finding never enters the LLM path.
+        mock_llm.return_value = _canned_patch(can_fix=False, cwe="CWE-798")
+        _remediate_findings(
+            scan_run_id=sr_id, repository_id=repo_id,
+            repo_path=str(tmp_path),
+        )
+
+    # The LLM was never called for the history-only finding
+    for call in mock_llm.call_args_list:
+        called_finding = call.args[0] if call.args else call.kwargs.get("finding")
+        assert called_finding is None or called_finding.id != gl_id, (
+            "The LLM must not be invoked for a history-only secret finding"
+        )
+
+    verify = session_factory()
+    patches = verify.query(Patch).filter_by(finding_id=gl_id).all()
+    assert len(patches) == 1
+    p = patches[0]
+    assert p.can_fix is False
+    assert p.state == PatchState.discarded
+    assert "rotate" in (p.residual_risk or "").lower(), p.residual_risk
+
+
+def test_fingerprint_gate_skips_duplicate_llm_calls(seeded, session_factory, tmp_path):
+    """RF-GATE-01: when a finding carries a fingerprint that already has an
+    active patch (needs_review / validated / published), the LLM must NOT be
+    invoked again — the orchestrator creates a marker Patch pointing at the
+    canonical one and the Finding is referred_to_review."""
+    s = session_factory()
+    repo_id = seeded["repository_id"]
+    sr_id = seeded["scan_run_id"]
+
+    # Seed: an existing active Patch with a known fingerprint. Attach it to
+    # one of the seeded findings so the DB-level join is valid.
+    existing_finding = s.query(Finding).filter_by(repository_id=repo_id).first()
+    existing_finding.fingerprint = "feeddeadbeef0000"
+    canonical_patch = Patch(
+        finding_id=existing_finding.id,
+        can_fix=True, cwe="CWE-78",
+        explanation="existing patch", fixed_code="pass",
+        change_summary="x", confidence=0.9, residual_risk="",
+        state=PatchState.needs_review,
+        finding_fingerprint="feeddeadbeef0000",
+    )
+    s.add(canonical_patch)
+    s.flush()
+    canonical_id = canonical_patch.id
+
+    # Add a NEW finding (new scan_run_id simulated by same sr for brevity)
+    # that shares the fingerprint — this is the one that must be suppressed.
+    (tmp_path / "dup.py").write_text(
+        "def vulnerable(user_input):\n    os.system(user_input)\n"
+    )
+    dup = Finding(
+        scan_run_id=sr_id, repository_id=repo_id,
+        engine=FindingEngine.semgrep, rule_id="python.exec",
+        cwe_id="CWE-78", severity=FindingSeverity.high,
+        message="OS command injection (duplicate)",
+        file_path="dup.py", start_line=2, end_line=2,
+        language="python", raw_output={},
+        fingerprint="feeddeadbeef0000",
+    )
+    s.add(dup)
+    s.commit()
+    dup_id = dup.id
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=sr_id, repository_id=repo_id, repo_path=str(tmp_path),
+        )
+
+    # LLM was NOT called with the duplicate finding
+    for call in mock_llm.call_args_list:
+        called = call.args[0] if call.args else call.kwargs.get("finding")
+        assert called is None or called.id != dup_id, \
+            "LLM must be skipped for findings whose fingerprint matches an active patch"
+
+    verify = session_factory()
+    dup_patches = verify.query(Patch).filter_by(finding_id=dup_id).all()
+    assert len(dup_patches) == 1
+    marker = dup_patches[0]
+    assert marker.state == PatchState.discarded
+    assert marker.superseded_by_patch_id == canonical_id
+    assert marker.can_fix is False
+
+    # Finding is marked referred_to_review so dashboards group it under the
+    # canonical patch instead of showing it as a fresh pending bug.
+    from app.models.finding import FindingState
+    dup_reloaded = verify.get(Finding, dup_id)
+    assert dup_reloaded.state == FindingState.referred_to_review
+
+
+# ── RF-LLM-01 output_language wiring ────────────────────────────────────────
+
+
+def test_configuration_output_language_is_forwarded_to_llm(seeded, session_factory):
+    """RF-LLM-01: the per-repo Configuration.output_language must reach
+    propose_patch so the model's `explanation` field comes back in that
+    language. Previously the parameter existed and the user_template already
+    interpolated it, but the worker always used the default (english)."""
+    sess = session_factory()
+    cfg = sess.query(Configuration).first()
+    cfg.output_language = "spanish"
+    sess.commit()
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    # propose_patch is called for the SAST finding only (SCA goes via bumper).
+    assert mock_llm.call_count == 1
+    assert mock_llm.call_args.kwargs.get("output_language") == "spanish", (
+        f"output_language was {mock_llm.call_args.kwargs.get('output_language')!r} "
+        f"instead of 'spanish'"
+    )
+
+
+def test_output_language_defaults_to_english_without_config(session_factory, tmp_path, engine):
+    """A fresh repo without a Configuration row still has a language — english."""
+    # Rebuild from scratch (no Configuration this time)
+    with engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            conn.execute(table.delete())
+
+    s = session_factory()
+    repo = Repository(name="y", url="https://y.example/noconfig")
+    s.add(repo)
+    s.flush()
+    sr = ScanRun(
+        repository_id=repo.id, commit_sha="b" * 40, branch="main",
+        status=ScanRunStatus.running,
+    )
+    s.add(sr)
+    s.flush()
+    (tmp_path / "v.py").write_text("def f(x):\n    exec(x)\n")
+    f = Finding(
+        scan_run_id=sr.id, repository_id=repo.id,
+        engine=FindingEngine.semgrep, rule_id="python.exec",
+        cwe_id="CWE-94", severity=FindingSeverity.high,
+        message="eval of user input",
+        file_path="v.py", start_line=2, end_line=2,
+        language="python", raw_output={},
+    )
+    s.add(f)
+    s.commit()
+    repo_id, sr_id = repo.id, sr.id
+    s.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(
+            scan_run_id=sr_id, repository_id=repo_id, repo_path=str(tmp_path),
+        )
+
+    assert mock_llm.call_args.kwargs.get("output_language") == "english"

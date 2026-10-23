@@ -33,7 +33,11 @@ class Configuration(Base, TimestampMixin):
         ForeignKey("repositories.id"), nullable=False, unique=True
     )
     severity_threshold: Mapped[str] = mapped_column(String(20), default="MEDIUM")
-    confidence_threshold: Mapped[float] = mapped_column(Float, default=0.7)
+    # Per-repo override for RF-VAL-02 auto-publish threshold. NULL = fall back
+    # to decision.DEFAULT_AUTO_CONFIDENCE (0.85). Separating "not set" from
+    # "explicitly chose a value" keeps the canonical default in one place
+    # instead of being shadowed by the model default.
+    confidence_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_language: Mapped[str] = mapped_column(String(50), default="english")
     exclusion_paths: Mapped[list] = mapped_column(JSON, default=list)
     excluded_rules: Mapped[list] = mapped_column(JSON, default=list)

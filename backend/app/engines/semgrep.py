@@ -22,8 +22,17 @@ _SEVERITY_MAP: dict[str, FindingSeverity] = {
 }
 
 
-def run_semgrep(repo_path: str | Path) -> list[dict[str, Any]]:
-    """RF-SAST-01: invoke Semgrep CLI and return raw finding dicts."""
+def run_semgrep(
+    repo_path: str | Path,
+    include_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """RF-SAST-01: invoke Semgrep CLI and return raw finding dicts.
+
+    `include_path` restricts the scan to a single file (relative to
+    `repo_path`). GATE-02 uses this to re-run only the originating rule
+    on the specific file instead of re-scanning the whole repo per patch
+    — turns an O(repo) call into O(single file), typically 10-50x faster.
+    """
     repo_path = Path(repo_path)
 
     cmd = [
@@ -32,10 +41,13 @@ def run_semgrep(repo_path: str | Path) -> list[dict[str, Any]]:
         "--json",
         "--quiet",
         "--no-git-ignore",
-        str(repo_path),
     ]
+    if include_path:
+        cmd.extend(["--include", include_path])
+    cmd.append(str(repo_path))
 
-    log.info("semgrep.start", path=str(repo_path), rules=settings.semgrep_rules)
+    log.info("semgrep.start", path=str(repo_path), rules=settings.semgrep_rules,
+             scoped_to=include_path or "(whole repo)")
 
     result = subprocess.run(
         cmd,
@@ -55,8 +67,21 @@ def run_semgrep(repo_path: str | Path) -> list[dict[str, Any]]:
     return findings
 
 
-def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> Finding:
-    """Map a raw Semgrep result dict to a Finding ORM instance."""
+def parse_finding(
+    raw: dict[str, Any],
+    scan_run_id: str,
+    repository_id: str,
+    repo_path: str | Path | None = None,
+) -> Finding:
+    """Map a raw Semgrep result dict to a Finding ORM instance.
+
+    repo_path is used to compute the RF-GATE-01 fingerprint (AST walk to find
+    the enclosing symbol). When unavailable, the fingerprint falls back to a
+    coarse line-bucket; it still enables duplicate detection, just with slightly
+    coarser resolution.
+    """
+    from app.engines.fingerprint import semgrep_fingerprint
+
     extra = raw.get("extra", {})
     meta = extra.get("metadata", {})
 
@@ -74,6 +99,7 @@ def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> 
         end_line=raw.get("end", {}).get("line", 0),
         language=extra.get("language") or extra.get("lang"),
         raw_output=raw,
+        fingerprint=semgrep_fingerprint(raw, repo_path),
     )
 
 
