@@ -141,3 +141,112 @@ arma un repo con un secret commiteado + working tree ya parchado, invoca
 confirma el bug). Después del fix: PASS. Full suite del worker:
 `158 passed, 1 warning` (vs 149 passed en el host — los 9 extra son tests
 `skipif gitleaks`/`trivy` que ahora corren en el contenedor).
+
+---
+
+## Phase 1 — item 1 parte B: separar current vs history-only al escanear
+
+### Problema detectado
+
+Hasta la parte A, el pipeline no distinguía entre dos clases de hallazgos de
+Gitleaks que requieren tratamiento muy distinto:
+1. Secretos presentes en el working tree **actual** (código vivo): tienen
+   remediación posible — reemplazar el literal por lectura de env var —
+   y por lo tanto se pueden mandar al LLM.
+2. Secretos que **sólo quedaron en commits viejos** (el working tree ya está
+   limpio porque alguien los sacó manualmente): no son parchables, el código
+   actual no contiene el literal; la única remediación válida es rotar la
+   credencial en el proveedor y, opcionalmente, reescribir la historia
+   (`git-filter-repo`).
+
+Al mandar los history-only al LLM, el modelo intenta "arreglar" código que
+ya no tiene nada que arreglar y genera parches que no clearean la regla
+(nada que cambiar) o que inventan cambios irrelevantes.
+
+### Por qué importa
+
+Impacta la métrica de "parches funcionalmente adecuados" porque los
+history-only entran al denominador del LLM sin que haya forma de que generen
+un parche válido. También gasta tiempo de inferencia y confunde el reporte
+("20 secretos detectados" sugiere 20 problemas a parchar cuando quizás 15
+sólo necesitan rotación).
+
+Esto cubre el requisito operativo "la salida del pipeline debe reflejar la
+acción concreta que el equipo debe tomar" (es parte del contrato con el
+usuario defendido en el capítulo IV): un secreto expuesto en historia es
+una acción de operaciones de seguridad (rotar + revocar), no una tarea de
+codificación.
+
+### Alternativas consideradas
+
+1. **Dos pases de Gitleaks + merge por fingerprint estable** (elegido). Un
+   pase con historia y uno con `--no-git`; los findings presentes en ambos
+   son "current" (parchables), los que sólo aparecen con historia son
+   "history-only" (rotación). Costo: una segunda invocación de Gitleaks por
+   scan — del orden de 10-50 ms por repo chico, despreciable.
+2. **Inspeccionar el campo `Commit` del raw y comparar con HEAD**. Más barato
+   (un solo pase) pero frágil: Gitleaks reporta el commit donde se introdujo
+   el secreto, no si sigue vivo en HEAD. Si el secret se introdujo en commit
+   X y se removió en commit Y, el reporte dice X y comparar con HEAD no
+   responde la pregunta.
+3. **Hacer el filtro en el frontend / dashboard**. Peor por dos razones: el
+   LLM igual se consume para los history-only (desperdicio), y el modelo del
+   dominio quedaría débil (la distinción `history_only` es inherente al
+   hallazgo, no una vista cosmética).
+
+### Decisión
+
+- Nueva función `classify_history_only(repo_path)` en `app/engines/gitleaks.py`
+  que corre los dos pases y tagea cada raw dict con `history_only: bool` antes
+  de devolverlos.
+- Fingerprint estable `(File normalizado a ruta relativa, RuleID, Match)`.
+  Se descartó el `Fingerprint` nativo de Gitleaks porque incluye el commit
+  en el pase con historia y lo omite con `--no-git`, por lo que no matchea
+  entre pases.
+- Normalización de rutas: el pase con historia reporta rutas relativas,
+  `--no-git` reporta rutas absolutas; se resuelven ambas contra `repo_path`.
+- Nueva columna booleana `findings.history_only` (migración `63e2fbb6508c`,
+  con `server_default="false"` para no romper filas existentes).
+- `app/worker/tasks.py::_remediate_findings`: si `finding.history_only`,
+  no se llama al LLM; se registra un `Patch` discarded con
+  `change_summary="Rotate leaked credential (history-only)"` y un
+  `residual_risk` explicando que la credencial debe rotarse. Nuevo event
+  `patch_rotation_needed` en el EventLog para que el dashboard pueda
+  distinguirlo de otros discards.
+
+### Costo asumido
+
+- Doble invocación de Gitleaks por scan. Overhead medido en el fixture del
+  test: pasa de ~15 ms a ~30 ms para un repo con un solo archivo. Para repos
+  más grandes el costo escala pero sigue siendo despreciable frente al LLM
+  (que es segundos, no decenas de ms).
+- Una columna adicional (bool) en `findings` y una migración.
+- Complejidad: una función + un helper de normalización + un nuevo path de
+  guardado para "rotation needed" en el orchestrator.
+
+### Impacto en métricas
+
+- "parches sintácticamente válidos": denominador baja porque los history-only
+  ya no entran. El numerador no cambia, por lo que el porcentaje sube
+  (reflejo más honesto: ya no castigamos al LLM por findings imposibles).
+- "parches funcionalmente adecuados": igual que arriba.
+- "detección → PR": no cambia por finding, pero el total de PRs esperados
+  baja (los history-only no generan PR).
+- Dashboard: hay un nuevo tipo de outcome (rotation needed) que a futuro
+  debería mostrarse como una columna distinta de "discarded". Pendiente para
+  un ítem de Phase 1b o posterior; por ahora se ve en el EventLog.
+
+### Cómo lo verifiqué
+
+Tres tests nuevos:
+- `test_classifier_marks_history_only_when_working_tree_is_clean`:
+  repo con dos commits (introduce + remueve el secreto); todos los findings
+  resultan `history_only=True`.
+- `test_classifier_marks_current_when_leak_is_still_in_working_tree`:
+  repo con un commit, el secreto sigue en el working tree; `history_only=False`.
+- `test_history_only_findings_skip_llm_and_record_rotation`:
+  en el orchestrator, un finding `history_only=True` no invoca `propose_patch`
+  y genera un Patch discarded con `residual_risk` que contiene la palabra
+  "rotate".
+
+Suite del worker: **161 passed, 1 warning** (vs 158 antes de la parte B).

@@ -225,3 +225,61 @@ def test_remediation_discards_when_context_file_missing(seeded, session_factory)
     # Both findings had their files missing → discarded without calling LLM
     assert counts["discarded"] >= 2
     assert mock_llm.call_count == 0
+
+
+def test_history_only_findings_skip_llm_and_record_rotation(seeded, session_factory, tmp_path):
+    """A Gitleaks finding flagged history_only=True must NOT reach the LLM.
+    The orchestrator records a non-remediable Patch with a rotation message."""
+    s = session_factory()
+    repo_id = seeded["repository_id"]
+    sr_id = seeded["scan_run_id"]
+    gl = Finding(
+        scan_run_id=sr_id, repository_id=repo_id,
+        engine=FindingEngine.gitleaks, rule_id="stripe-access-token",
+        cwe_id="CWE-798", severity=FindingSeverity.high,
+        message="Historical Stripe token",
+        file_path="config.py", start_line=1, end_line=1,
+        language=None, raw_output={}, history_only=True,
+    )
+    s.add(gl)
+    s.commit()
+    gl_id = gl.id
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+
+        s2 = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s2
+                s2.commit()
+            except Exception:
+                s2.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        # Return a real Patch DTO (not a MagicMock) so the OTHER findings in
+        # `seeded` (SAST, SCA) persist cleanly. We only care here that the
+        # history-only finding never enters the LLM path.
+        mock_llm.return_value = _canned_patch(can_fix=False, cwe="CWE-798")
+        _remediate_findings(
+            scan_run_id=sr_id, repository_id=repo_id,
+            repo_path=str(tmp_path),
+        )
+
+    # The LLM was never called for the history-only finding
+    for call in mock_llm.call_args_list:
+        called_finding = call.args[0] if call.args else call.kwargs.get("finding")
+        assert called_finding is None or called_finding.id != gl_id, (
+            "The LLM must not be invoked for a history-only secret finding"
+        )
+
+    verify = session_factory()
+    patches = verify.query(Patch).filter_by(finding_id=gl_id).all()
+    assert len(patches) == 1
+    p = patches[0]
+    assert p.can_fix is False
+    assert p.state == PatchState.discarded
+    assert "rotate" in (p.residual_risk or "").lower(), p.residual_risk

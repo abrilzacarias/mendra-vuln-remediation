@@ -98,7 +98,8 @@ def _run_engines_parallel(path: str) -> dict[str, Any]:
     tasks = {
         "semgrep": lambda: semgrep_engine.run_semgrep(path),
         "trivy": lambda: trivy_engine.run_trivy(path),
-        "gitleaks": lambda: gitleaks_engine.run_gitleaks(path),
+        # Classify current (patchable) vs history-only (needs rotation, not a patch)
+        "gitleaks": lambda: gitleaks_engine.classify_history_only(path),
     }
     results: dict[str, Any] = {"semgrep": [], "trivy": {}, "gitleaks": []}
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -200,6 +201,16 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     log.info("remediation.gate", total=len(findings), kept=len(kept))
 
     for finding in kept:
+        # Secrets that only exist in commit history cannot be "patched" — the
+        # code already does not contain them. The only valid remediation is to
+        # rotate the leaked credential upstream (git-filter-repo + rotate the
+        # key in the provider). Record this as an abstention with the specific
+        # reason so the dashboard can surface it; never send to the LLM.
+        if finding.history_only:
+            _save_rotation_needed(finding)
+            counts["discarded"] += 1
+            continue
+
         if finding.engine == FindingEngine.trivy:
             patch_dto = propose_sca_bump(finding, repo_path)
             unit_start = finding.start_line or 0
@@ -300,6 +311,41 @@ def _save_discarded(finding_id: str, reason: str) -> None:
         session.flush()
         log_event(session, "patch", p.id, "patch_discarded", {
             "finding_id": finding_id, "reason": reason,
+        })
+        session.commit()
+
+
+_ROTATION_REASON = (
+    "credential leaked in git history and must be rotated at the provider "
+    "(and purged with git-filter-repo if required). Not patchable: the "
+    "current working tree no longer contains the literal, so there is no "
+    "code to rewrite."
+)
+
+
+def _save_rotation_needed(finding: Finding) -> None:
+    """Record a non-remediable Patch for a history-only secret.
+
+    The Patch is marked discarded (so VAL-02 and the publisher skip it) but
+    the residual_risk explains the real action: rotate the credential. The
+    dashboard can distinguish it from other discards via the event payload.
+    """
+    with get_session() as session:
+        p = Patch(
+            finding_id=finding.id,
+            can_fix=False,
+            cwe=finding.cwe_id or "CWE-798",
+            residual_risk=_ROTATION_REASON,
+            state=PatchState.discarded,
+            llm_model="",  # no model was asked
+            change_summary="Rotate leaked credential (history-only)",
+        )
+        session.add(p)
+        session.flush()
+        log_event(session, "patch", p.id, "patch_rotation_needed", {
+            "finding_id": finding.id,
+            "rule_id": finding.rule_id,
+            "file": finding.file_path,
         })
         session.commit()
 
