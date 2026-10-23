@@ -77,6 +77,12 @@ class Patch(Base, TimestampMixin):
     published_mr_iid: Mapped[int | None] = mapped_column(nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Ollama `prompt_eval_count` for the invocation that produced this Patch.
+    # Lets Chapter VI answer "how saturated was the context window on failed
+    # vs successful patches?". Null for pre-item-9 rows, SCA-bumper patches,
+    # and other non-LLM paths (duplicate markers, abstentions from gate).
+    prompt_tokens: Mapped[int | None] = mapped_column(nullable=True)
+
     # RF-GATE-01 — snapshot of the originating finding's fingerprint. Kept here
     # (not just via join to Finding) so the gate can detect duplicates without
     # loading the Finding of a different scan_run. Also lets a `superseded_by`

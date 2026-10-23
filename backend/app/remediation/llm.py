@@ -34,6 +34,12 @@ class Patch:
     change_summary: str
     confidence: float
     residual_risk: str
+    # Ollama returns `prompt_eval_count` on every /api/chat response: the real
+    # number of tokens the model consumed from the prompt. We carry it here so
+    # the worker can persist it on the Patch row (useful for Chapter VI
+    # analysis of "how close to the context window did we actually push?").
+    # None when the field wasn't present (older Ollama, abstention path).
+    prompt_tokens: int | None = None
 
     @classmethod
     def abstention(cls, reason: str, cwe: str = "") -> "Patch":
@@ -41,6 +47,24 @@ class Patch:
             can_fix=False, cwe=cwe, explanation="", fixed_code="",
             change_summary="", confidence=0.0, residual_risk=reason,
         )
+
+
+@dataclass
+class OllamaResult:
+    """What `/api/chat` gives back, beyond just the string content.
+
+    `prompt_eval_count` ≈ num_ctx means Ollama likely truncated our prompt from
+    the start — the model got instructions with the system prompt or RAG
+    partially cut. `done_reason == "length"` means the response itself was cut
+    (hit num_predict or the remaining context budget). Both are caught by
+    `propose_patch` and converted into explicit abstentions instead of silently
+    publishing a patch generated under malformed conditions.
+    """
+
+    content: str
+    prompt_eval_count: int | None
+    eval_count: int | None
+    done_reason: str | None
 
 
 def propose_patch(
@@ -62,7 +86,7 @@ def propose_patch(
     user_prompt = _render_user_prompt(finding, target_unit, few_shot_examples, output_language)
 
     try:
-        raw = _call_ollama(
+        result = _call_ollama(
             system_prompt,
             user_prompt,
             model=model or settings.llm_model,
@@ -72,10 +96,62 @@ def propose_patch(
         log.error("llm.call_failed", error=str(exc))
         return Patch.abstention(f"LLM call failed: {exc}", cwe=finding.cwe_id or "")
 
-    patch = _parse_response(raw, expected_cwe=finding.cwe_id or "")
-    log.info("llm.response", can_fix=patch.can_fix, confidence=patch.confidence,
-             cwe=patch.cwe)
+    # RF-LLM-01 context-overflow guards. Ollama truncates silently when the
+    # prompt doesn't fit num_ctx — the model would produce a plausible-looking
+    # JSON built on partially-mutilated instructions. Abstain instead.
+    overflow_abstention = _detect_overflow(result, options_override, finding.cwe_id or "")
+    if overflow_abstention is not None:
+        return overflow_abstention
+
+    patch = _parse_response(result.content, expected_cwe=finding.cwe_id or "")
+    patch.prompt_tokens = result.prompt_eval_count
+    log.info(
+        "llm.response",
+        can_fix=patch.can_fix,
+        confidence=patch.confidence,
+        cwe=patch.cwe,
+        prompt_eval_count=result.prompt_eval_count,
+        eval_count=result.eval_count,
+    )
     return patch
+
+
+# Ollama is unreliable the moment prompt_eval_count gets close to num_ctx:
+# the model answers based on a prompt that was silently clipped at the start.
+# 0.98 leaves ~160 tokens of room on an 8192 window — barely enough for the
+# response JSON, so anything above that is already compromised.
+_OVERFLOW_THRESHOLD = 0.98
+
+
+def _detect_overflow(
+    result: OllamaResult, options_override: dict | None, cwe: str
+) -> Patch | None:
+    """Return an abstention Patch if the call hit a context-size failure, else None."""
+    if result.done_reason == "length":
+        log.warning(
+            "llm.response_truncated",
+            eval_count=result.eval_count,
+            prompt_eval_count=result.prompt_eval_count,
+        )
+        return Patch.abstention(
+            "Response was truncated (hit length limit) — context overflow",
+            cwe=cwe,
+        )
+
+    num_ctx = (options_override or {}).get("num_ctx") or settings.llm_num_ctx
+    if result.prompt_eval_count and num_ctx and \
+            result.prompt_eval_count >= int(num_ctx * _OVERFLOW_THRESHOLD):
+        log.warning(
+            "llm.prompt_near_overflow",
+            prompt_eval_count=result.prompt_eval_count,
+            num_ctx=num_ctx,
+        )
+        return Patch.abstention(
+            f"Prompt exceeded context window ({result.prompt_eval_count}/{num_ctx} tokens, "
+            f"≥ {_OVERFLOW_THRESHOLD:.0%} threshold)",
+            cwe=cwe,
+        )
+    return None
 
 
 # ── prompt loading and rendering ─────────────────────────────────────────────
@@ -116,9 +192,13 @@ def _call_ollama(
     user_prompt: str,
     model: str,
     options_override: dict | None = None,
-) -> str:
+) -> OllamaResult:
     """POST /api/chat with format=json. Default: temperature=0 for determinism.
-    options_override lets the eval harness sweep over sampling knobs."""
+    options_override lets the eval harness sweep over sampling knobs.
+
+    Returns an OllamaResult so callers can see prompt_eval_count and
+    done_reason, which are what the overflow guards in propose_patch inspect.
+    """
     url = f"{settings.ollama_url.rstrip('/')}/api/chat"
     options = {
         "temperature": 0,
@@ -141,7 +221,12 @@ def _call_ollama(
     resp = httpx.post(url, json=payload, timeout=settings.llm_timeout_seconds)
     resp.raise_for_status()
     data = resp.json()
-    return data.get("message", {}).get("content", "")
+    return OllamaResult(
+        content=data.get("message", {}).get("content", ""),
+        prompt_eval_count=data.get("prompt_eval_count"),
+        eval_count=data.get("eval_count"),
+        done_reason=data.get("done_reason"),
+    )
 
 
 # ── response parsing + validation ────────────────────────────────────────────

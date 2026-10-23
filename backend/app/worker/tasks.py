@@ -310,6 +310,7 @@ def _save_patch(
             state=PatchState.proposed if patch_dto.can_fix else PatchState.discarded,
             llm_model=settings.llm_model if source == "llm" else "sca_bumper",
             finding_fingerprint=finding_fp,
+            prompt_tokens=getattr(patch_dto, "prompt_tokens", None),
         )
         session.add(p)
         session.flush()

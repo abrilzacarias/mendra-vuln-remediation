@@ -1142,3 +1142,112 @@ pidió.
 
 - 2 tests nuevos, ambos verdes.
 - Suite backend: **179 passed, 14 skipped** (vs 177/14 antes).
+
+---
+
+## Phase 1 — ítem 9: detectar context overflow con `prompt_eval_count`
+
+### Problema detectado
+
+El pre-check de tamaño en `backend/app/remediation/context.py:87` mide
+solo el **target unit** (función extraída) contra `max_lines=400`.
+Pero el prompt final que llega a Ollama tiene varios bloques más:
+`system.txt` (~70 líneas), `rag_context`, `few_shot_examples`,
+metadata del finding, el target unit. Un target de 350 líneas pasa el
+pre-check pero el prompt total puede superar los 10k tokens, cuando
+`num_ctx=8192`.
+
+Ollama en ese caso **trunca silenciosamente**: descarta los primeros
+N tokens del prompt (típicamente parte del system prompt o del RAG) y
+le pasa al modelo lo que queda. El modelo responde sin saber que vio
+un prompt mutilado — devuelve un JSON válido con `can_fix: true` y un
+fix que parece razonable, pero fue generado con instrucciones
+incompletas. Nuestro parser lo acepta y publicamos un parche basura.
+
+El invariante 4 de la tesis dice "si no cabe, abstenerse". Hoy el
+"si no cabe" se mide mal.
+
+### Alternativas consideradas
+
+1. **Pre-contar tokens con un tokenizador local** (tiktoken,
+   transformers). Pros: predictivo, atrapamos antes de pagar la
+   invocación. Cons: dependencia nueva (~100 MB para cargar el
+   tokenizer de Qwen), hay que mantenerla sincronizada con el modelo,
+   la versión Python del tokenizer de Qwen difiere ligeramente del que
+   usa Ollama internamente.
+2. **Subir `num_ctx` a 16384**: Qwen2.5-Coder soporta 32k pero cada
+   doble de `num_ctx` duplica el VRAM del KV cache. En la 3060 de 12
+   GB se queda sin margen. Preferimos abstenerse que gastar VRAM por
+   si acaso.
+3. **Usar lo que ya nos devuelve Ollama**: cada respuesta de
+   `/api/chat` incluye `prompt_eval_count` (tokens reales que el
+   modelo consumió del prompt) y `done_reason` ("length" cuando la
+   respuesta se truncó). Si `prompt_eval_count` llega a `num_ctx`,
+   hubo truncate del prompt; si `done_reason == "length"`, hubo
+   truncate de la respuesta. Ambos son abstención honesta.
+
+### Decisión
+
+Opción 3. Cambios:
+
+- Dataclass nueva `OllamaResult(content, prompt_eval_count, eval_count,
+  done_reason)`; `_call_ollama` lo devuelve.
+- `propose_patch` chequea el resultado antes de parsear:
+  - `done_reason == "length"` → abstención con reason "Response was
+    truncated".
+  - `prompt_eval_count >= num_ctx * 0.98` → abstención con reason
+    "Prompt exceeded context window (X/Y tokens)".
+- Umbral `0.98` elegido para dejar ~160 tokens de margen en una
+  ventana de 8192 — espacio mínimo para un JSON de respuesta de
+  Mendra (típicamente 300-500 tokens pero puede caber en los primeros
+  tokens que escupe el modelo antes del cutoff). Si vemos muchas
+  abstenciones por "near overflow" en Chapter VI, bajamos a 0.95.
+- Nueva columna `Patch.prompt_tokens: int | None` que persiste el
+  `prompt_eval_count` del happy path. Nulos para pre-ítem-9, para
+  parches del sca_bumper, y para los marcadores de duplicado (ítem 7).
+
+### Costo asumido
+
+- 1 migración Alembic chica (`a35341417641_patches_prompt_tokens_column`).
+- `_call_ollama` ahora devuelve dataclass en vez de string. El único
+  caller interno es `propose_patch`; el ablation harness
+  (`scripts/evaluation/harness.py`) usa `propose_patch` público, no
+  `_call_ollama` directamente — no se rompe.
+- 3 tests nuevos en `tests/test_llm.py`:
+  - `test_truncated_response_becomes_abstention`: `done_reason=
+    "length"` + JSON incompleto → `can_fix=False` con residual_risk
+    mencionando "truncated" u "overflow".
+  - `test_prompt_near_context_window_becomes_abstention`:
+    `prompt_eval_count=0.99*num_ctx` → abstención, residual_risk
+    incluye el conteo exacto.
+  - `test_prompt_well_within_window_persists_token_count`: path feliz,
+    `patch.prompt_tokens == 1234`.
+
+### Impacto en métricas
+
+- Parches basura por prompt truncado dejan de llegar a `syntactic_valid`
+  / `functional_adequate` como falsos "no pasó VAL-01" — ahora son
+  abstenciones explícitas (`can_fix=False`) y quedan fuera del
+  denominador de esos KPIs (ya excluido via `[p for p in patches if
+  p.can_fix]` desde ítem 5).
+- Habilita nuevo KPI potencial para Chapter VI: distribución de
+  `Patch.prompt_tokens` segmentada por outcome (published vs
+  needs_review vs discarded). Pregunta de la tesis: "¿el modelo
+  responde peor cuando el prompt está cerca del límite?".
+
+### Deuda documentada
+
+- No pre-contamos tokens. Un prompt que supera `num_ctx` igual gasta
+  la invocación completa de Ollama antes de que lo rechacemos. Si en
+  Chapter VI vemos que `>5%` de los findings disparan abstención por
+  overflow, vale la pena agregar tokenizer local (R6 de la tesis
+  explícitamente contempla este trade-off).
+- El umbral `0.98` es un número redondo elegido con cuidado pero sin
+  calibrar contra data real. Chapter VI debe reportar la distribución
+  de `prompt_eval_count / num_ctx` y confirmar que `0.98` separa bien
+  "truncate real" de "casi lleno pero OK".
+
+### Cómo lo verifiqué
+
+- 3 tests nuevos en `test_llm.py`, todos verdes.
+- Suite backend: **182 passed, 14 skipped** (vs 179/14 antes).

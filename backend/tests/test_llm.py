@@ -186,6 +186,70 @@ def test_propose_patch_handles_garbage_response(mock_post):
     assert patch_obj.can_fix is False
 
 
+# ── RF-LLM-01 context overflow guards ──────────────────────────────────────
+
+
+def _ollama_json(content: str = None, **extra):
+    """Build an Ollama /api/chat response body with optional usage metadata."""
+    body = {"message": {"content": content if content is not None else _valid_patch_json()}}
+    body.update(extra)
+    return body
+
+
+@patch("app.remediation.llm.httpx.post")
+def test_truncated_response_becomes_abstention(mock_post):
+    """done_reason == 'length' means the response itself was clipped — the JSON
+    is almost certainly incomplete, so we must abstain instead of trying to
+    parse it."""
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: _ollama_json(content='{"can_fix": true, "fixed_code": "truncated',
+                                   done_reason="length", prompt_eval_count=1000,
+                                   eval_count=512),
+    )
+    mock_post.return_value.raise_for_status = MagicMock()
+
+    patch_obj = propose_patch(_f(), "def vuln(): pass")
+    assert patch_obj.can_fix is False
+    assert "truncat" in patch_obj.residual_risk.lower() or \
+           "overflow" in patch_obj.residual_risk.lower()
+
+
+@patch("app.remediation.llm.httpx.post")
+def test_prompt_near_context_window_becomes_abstention(mock_post):
+    """prompt_eval_count close to num_ctx means Ollama silently clipped the
+    prompt from the start — the model likely got the system prompt or RAG
+    context cut. Abstain to avoid shipping a patch built on bad instructions."""
+    from app.core.config import settings
+    near_limit = int(settings.llm_num_ctx * 0.99)
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: _ollama_json(prompt_eval_count=near_limit, eval_count=200,
+                                   done_reason="stop"),
+    )
+    mock_post.return_value.raise_for_status = MagicMock()
+
+    patch_obj = propose_patch(_f(), "def vuln(): pass")
+    assert patch_obj.can_fix is False
+    assert f"{near_limit}" in patch_obj.residual_risk
+
+
+@patch("app.remediation.llm.httpx.post")
+def test_prompt_well_within_window_persists_token_count(mock_post):
+    """Happy path: `prompt_tokens` is surfaced on the Patch for Chapter VI
+    analysis, and the patch is accepted."""
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: _ollama_json(prompt_eval_count=1234, eval_count=180,
+                                   done_reason="stop"),
+    )
+    mock_post.return_value.raise_for_status = MagicMock()
+
+    patch_obj = propose_patch(_f(), "def vuln(): pass")
+    assert patch_obj.can_fix is True
+    assert patch_obj.prompt_tokens == 1234
+
+
 # ── Patch dataclass ────────────────────────────────────────────────────────
 
 
