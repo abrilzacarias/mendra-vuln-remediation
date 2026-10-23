@@ -58,6 +58,9 @@ export const en = {
     readyLong: "Patch ready for review",
     publishedLong: "PR open",
     generatingLong: "Generating patch…",
+    needsReview: "Needs review",
+    needsReviewLong: "Awaiting human review (RF-VAL-02)",
+    discardedLong: "Discarded by reviewer",
   },
 
   dashboard: {
@@ -172,6 +175,13 @@ export const en = {
     actions: "Actions",
     viewPr: "View PR #{iid} →",
     approvePr: "Approve and open PR",
+    approveInFlight: "Opening PR…",
+    approveFailed: "Could not open PR. Please retry.",
+    approveQueued: "Approval queued. The PR will appear shortly.",
+    discardPatch: "Discard patch",
+    discardInFlight: "Discarding…",
+    discardFailed: "Could not discard patch. Please retry.",
+    discardConfirm: "This will discard the patch without opening a PR. Continue?",
     regenerate: "Regenerate patch",
     ignore: "Ignore…",
     history: "History",

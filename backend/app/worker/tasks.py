@@ -425,9 +425,14 @@ def _apply_decision(patch_id: str, validation, regression, decision_result) -> N
         p.gate02_out_of_scope_paths = regression.out_of_scope_paths or []
 
         if decision_result.decision == Decision.auto_publish:
+            # Transient: the publisher task will promote this to `published` (or
+            # fall back to `needs_review` if opening the MR fails) within the
+            # same scan run — see _publish_patches_as_prs.
             p.state = PatchState.validated
         elif decision_result.decision == Decision.human_review:
-            p.state = PatchState.validated  # same state; publication just requires manual trigger
+            # RF-VAL-02 human-review path: the reviewer transitions this via
+            # POST /api/v1/patches/{id}/{publish,discard}.
+            p.state = PatchState.needs_review
         else:
             p.state = PatchState.rejected
 
@@ -519,6 +524,10 @@ def _publish_patches_as_prs(
             log.info("publish.opened_sca_batch", file=file_path, count=len(batch), mr_iid=mr_iid)
         except Exception as exc:
             log.error("publish.batch_failed", file=file_path, error=str(exc))
+            # RF-VAL-02: auto-publish failed → human must decide (retry via
+            # endpoint or discard). Leaving in `validated` would strand them.
+            for c in batch:
+                _mark_needs_review(c["patch_id"], reason=f"auto-publish MR failed: {exc}")
             counts["failed"] += 1
 
     # Individual MRs for SAST/secrets
@@ -530,6 +539,7 @@ def _publish_patches_as_prs(
             log.info("publish.opened", patch_id=c["patch_id"], mr_iid=mr_iid)
         except Exception as exc:
             log.error("publish.failed", patch_id=c["patch_id"], error=str(exc))
+            _mark_needs_review(c["patch_id"], reason=f"auto-publish MR failed: {exc}")
             counts["failed"] += 1
 
     return counts
@@ -637,6 +647,104 @@ def _mark_published(patch_id: str, mr_iid: int | None) -> None:
         p.published_at = datetime.now(timezone.utc)
         log_event(session, "patch", patch_id, "patch_published", {"mr_iid": mr_iid})
         session.commit()
+
+
+def _mark_needs_review(patch_id: str, reason: str) -> None:
+    """RF-VAL-02 fallback. Used when auto-publish fails: the patch stays
+    actionable (a human can retry via POST /publish or dismiss via /discard)
+    instead of silently stranding in `validated`."""
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p:
+            return
+        p.state = PatchState.needs_review
+        log_event(session, "patch", patch_id, "patch_needs_review", {"reason": reason})
+        session.commit()
+
+
+# ── manual publish/discard task (triggered from the API endpoint) ───────────
+
+
+@celery_app.task(bind=True, name="mendra.publish_single_patch")
+def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = None) -> dict:
+    """RF-VAL-02 human-review path. Opens an MR for a single patch after a
+    reviewer approved it via POST /api/v1/patches/{id}/publish.
+
+    The endpoint flipped the state `needs_review → validated` synchronously
+    (so a double-click is rejected by the DB). This task does the slow part
+    (clone + GitLab API). On success → `published`; on failure → back to
+    `needs_review` with a log event so the reviewer can retry.
+    """
+    from app.vcs.gitlab import GitLabClient
+
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p or p.state != PatchState.validated:
+            log.warning("publish_single.unexpected_state",
+                        patch_id=patch_id, state=(p.state.value if p else None))
+            return {"opened": 0}
+        finding = p.finding
+        scan_run = finding.scan_run
+        repo = scan_run.repository
+
+        candidate = {
+            "patch_id": p.id,
+            "file_path": finding.file_path,
+            "fixed_code": p.fixed_code,
+            "change_summary": p.change_summary,
+            "explanation": p.explanation,
+            "unit_start": p.unit_start_line,
+            "unit_end": p.unit_end_line,
+            "cwe": p.cwe,
+            "rule_id": finding.rule_id,
+            "pkg_name": (finding.raw_output or {}).get("PkgName", ""),
+            "installed_version": (finding.raw_output or {}).get("InstalledVersion", ""),
+            "fixed_version": (finding.raw_output or {}).get("FixedVersion", ""),
+        }
+        base_branch = scan_run.branch
+        is_sca = finding.engine == FindingEngine.trivy
+        repo_url = repo.url
+        commit_sha = scan_run.commit_sha
+        # The repo isn't on disk anymore; re-clone shallowly at the scan commit
+        # so we can splice `fixed_code` back into the real file content before
+        # posting it to GitLab (the LLM only ever saw the unit, never the file).
+        session.expunge_all()
+
+    # TODO(RF-SEC): source project_id from repo-persisted settings so this
+    # doesn't rely on parsing it out of mr_context, which isn't available for
+    # push-triggered scans in a human-approved publish.
+    import re
+    m = re.search(r"gitlab[^/]*/(.+?)(?:\.git)?$", repo_url)
+    if not m:
+        _mark_needs_review(patch_id, reason="repository URL not parseable for GitLab project id")
+        return {"opened": 0}
+    project_id = m.group(1)
+
+    client = GitLabClient()
+    tmpdir = tempfile.mkdtemp(prefix="mendra-publish-")
+    try:
+        git.Repo.clone_from(repo_url, tmpdir, depth=1, branch=base_branch)
+        try:
+            git.Repo(tmpdir).git.checkout(commit_sha)
+        except Exception:
+            pass
+        try:
+            if is_sca:
+                mr_iid = _publish_sca_batch(client, project_id, base_branch,
+                                            candidate["file_path"], [candidate], tmpdir)
+            else:
+                mr_iid = _publish_individual_patch(client, project_id, base_branch,
+                                                   candidate, tmpdir)
+            _mark_published(patch_id, mr_iid)
+            log.info("publish_single.opened",
+                     patch_id=patch_id, mr_iid=mr_iid, actor=actor_user_id)
+            return {"opened": 1, "mr_iid": mr_iid}
+        except Exception as exc:
+            log.error("publish_single.failed", patch_id=patch_id, error=str(exc))
+            _mark_needs_review(patch_id, reason=f"manual publish failed: {exc}")
+            return {"opened": 0, "error": str(exc)}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # ── VCS publication ──────────────────────────────────────────────────────────

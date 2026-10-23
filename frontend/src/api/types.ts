@@ -54,7 +54,7 @@ export type DashboardSummary = {
 };
 
 export type FindingPatchSummary = {
-  state: "none" | "proposed" | "validated" | "published" | "rejected";
+  state: "none" | "proposed" | "validated" | "needs_review" | "published" | "rejected" | "discarded";
   mr_iid: number | null;
   label: string;
 };

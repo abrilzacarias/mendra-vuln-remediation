@@ -15,7 +15,13 @@ class PatchState(str, Enum):
 
     - proposed: LLM returned a can_fix=true patch, awaiting VAL-01 + GATE-02 (Inc 4).
     - discarded: can_fix=false, LLM failure, context too large, or RF-GATE-01 rejected.
-    - validated: passed VAL-01 + GATE-02 (Inc 4).
+    - validated: gates passed and `auto_publish` was selected — the publisher
+      task will open an MR shortly (transient; terminates in `published` or,
+      on open-MR failure, falls back to `needs_review`).
+    - needs_review: gates passed but RF-VAL-02 refers to a human
+      (confidence below auto-publish threshold, tests failed, or auto-publish
+      MR open failed). A reviewer either approves (→ validated → published) or
+      discards (→ discarded) via `POST /api/v1/patches/{id}/{publish,discard}`.
     - published: PR opened on the repository (Inc 4).
     - rejected: validation failed (Inc 4).
     """
@@ -23,6 +29,7 @@ class PatchState(str, Enum):
     proposed = "proposed"
     discarded = "discarded"
     validated = "validated"
+    needs_review = "needs_review"
     published = "published"
     rejected = "rejected"
 

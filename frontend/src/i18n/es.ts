@@ -50,6 +50,9 @@ export const es: Dictionary = {
     readyLong: "Parche listo para revisión",
     publishedLong: "PR abierto",
     generatingLong: "Generando parche…",
+    needsReview: "Requiere revisión",
+    needsReviewLong: "Esperando revisión humana (RF-VAL-02)",
+    discardedLong: "Descartado por el revisor",
   },
 
   dashboard: {
@@ -166,6 +169,13 @@ export const es: Dictionary = {
     actions: "Acciones",
     viewPr: "Ver PR #{iid} →",
     approvePr: "Aprobar y abrir PR",
+    approveInFlight: "Abriendo PR…",
+    approveFailed: "No pudimos abrir el PR. Reintentá.",
+    approveQueued: "Aprobación encolada. El PR va a aparecer en breve.",
+    discardPatch: "Descartar parche",
+    discardInFlight: "Descartando…",
+    discardFailed: "No pudimos descartar el parche. Reintentá.",
+    discardConfirm: "Esto descarta el parche sin abrir un PR. ¿Continuar?",
     regenerate: "Regenerar parche",
     ignore: "Ignorar…",
     history: "Historial",

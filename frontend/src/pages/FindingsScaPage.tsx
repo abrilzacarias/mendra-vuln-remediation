@@ -311,6 +311,7 @@ function patchStateClass(state: string): string {
 function patchStateLabel(patch: FindingListItem["patch"], t: ReturnType<typeof useI18n>["t"]): string {
   if (patch.state === "published" && patch.mr_iid) return `PR #${patch.mr_iid}`;
   if (patch.state === "validated") return `● ${t("patchState.validated")}`;
+  if (patch.state === "needs_review") return `? ${t("patchState.needsReview")}`;
   if (patch.state === "proposed") return `◌ ${t("patchState.proposed")}`;
   return t("patchState.none");
 }

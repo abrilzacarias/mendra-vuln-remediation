@@ -563,3 +563,138 @@ Suite backend: **159 passed, 11 skipped** (vs 156 passed antes).
 Ruff: 123 errores (baseline previo 122, +1 por el patrón `datetime.now
 (timezone.utc)` que mantengo consistente con el resto del proyecto;
 pendiente de atacar en una pasada agrupada posterior).
+
+---
+
+## Phase 1 — ítem 2: estado `needs_review` + endpoints de aprobación/descarte
+
+### Problema detectado
+
+El `Decision` enum de `app/remediation/decision.py` define tres destinos
+(`auto_publish`, `human_review`, `discard`), pero `_apply_decision` en
+`app/worker/tasks.py:427-432` colapsaba dos de ellos al mismo
+`PatchState.validated`:
+
+```python
+if decision_result.decision == Decision.auto_publish:
+    p.state = PatchState.validated
+elif decision_result.decision == Decision.human_review:
+    p.state = PatchState.validated  # same state; publication just requires manual trigger
+```
+
+Y la ruta de "trigger manual" **no estaba implementada**. En el frontend
+había un botón "Aprobar y abrir PR" en `FindingDetailPage.tsx:143-144`
+que literalmente era un `<button>` sin `onClick`. Los parches con
+`confidence < 0.85` (o con tests fallados pero gates duros ok) se
+quedaban eternamente en estado `validated` sin nadie que los pudiera
+promover ni descartar.
+
+Esto rompe el **invariante 1 de la tesis** ("el modelo nunca decide
+solo"): el camino "humano aprueba" era un adorno de diagrama, no código.
+
+### Alternativas consideradas
+
+1. **Reusar `validated` como "esperando humano" y detectar la intención
+   leyendo el `EventLog` para distinguir `auto_publish` de
+   `human_review` (como ya hacía `_publish_patches_as_prs`).** Barato
+   pero endereza la lógica a mirar logs para decidir estado — tiende a
+   bugs sutiles donde dos lugares disienten sobre si un parche "espera
+   humano" o "está por publicarse".
+2. **Agregar un boolean `requires_human_review`.** Menos invasivo que un
+   enum nuevo pero duplica información que ya pertenece a la máquina de
+   estados; nos obligaría a tener invariantes del tipo "si
+   `requires_human_review` entonces state=validated y mr_iid=null",
+   que no son chequeables por la DB.
+3. **Un estado nuevo `needs_review` entre `proposed` y `published`.**
+   Explícito, chequeable por la DB (ya hay CHECK via SAEnum), y hace que
+   `validated` recupere su significado original: "gates pasaron, listo
+   para publicarse automáticamente — el worker va a abrir MR enseguida".
+
+### Decisión
+
+Alternativa 3.
+
+Para `discard`, dejé la razón **opcional** (D1 en la propuesta previa:
+el usuario eligió "que sea opcional"). Trade-off: perdemos dataset
+cualitativo para Chapter VI (por qué el humano rechaza), pero bajamos
+la fricción. Si en Inc 6 vemos que necesitamos esos datos, podemos
+cambiar el schema a razón obligatoria sin romper la API (sería un 400
+en vez de aceptar body vacío).
+
+Para `publish`, la aprobación es un **click directo** (D2): no hay modal
+de preview del diff — el usuario ya está viendo el diff en la página de
+detalle del hallazgo cuando aprieta el botón. La información es la
+misma; agregar modal es ceremonia sin ganancia.
+
+Para el fallback de auto-publish (D3): cuando el worker intenta abrir
+MR y falla (red, GitLab 500, credenciales caducadas), el parche cae a
+`needs_review` con `patch_needs_review` loggeado. El reviewer puede
+reintentar (nuevo intento vía `POST /publish`) o descartar. Antes
+quedaba en `validated` sin recuperación.
+
+### Costo asumido
+
+- 1 valor nuevo en el enum `PatchState` (`needs_review`).
+- 1 migración Alembic (`4745fe9aa47e_patches_needs_review_state`): como
+  usamos `SAEnum(native_enum=False)` el enum es un VARCHAR; la migración
+  es un `alter_column` que amplía `VARCHAR(9)` a tamaño suficiente para
+  el nuevo valor. Reversible sin pérdida.
+- 2 endpoints nuevos: `POST /api/v1/patches/{id}/publish` (202) y
+  `POST /api/v1/patches/{id}/discard` (200). Ambos requieren sesión
+  autenticada (`Depends(current_user)`); el usuario que ejecuta queda
+  registrado en el `EventLog` con tipo `patch_approved_by_human` /
+  `patch_discarded_by_human`.
+- 1 task Celery nueva (`publish_single_patch_task`): clona shallowly,
+  llama al mismo `_publish_individual_patch` / `_publish_sca_batch`
+  que ya usa la ruta `auto_publish`, pero para un solo parche.
+- 2 helpers nuevos en tasks.py: `_mark_needs_review` (centraliza el
+  fallback), y la task en sí.
+- Frontend: un componente `ReviewActions` en `FindingDetailPage.tsx`
+  con los dos botones y manejo de `busy`/`error` locales; el `onDone`
+  llama a `reload()` del `useAsync` para refrescar el estado.
+- 8 strings nuevas en `i18n/en.ts` + `i18n/es.ts` (acción, in-flight,
+  error, confirm).
+- Tipo `FindingPatchSummary.state` ampliado para incluir `"needs_review"`
+  y `"discarded"`; antes TypeScript rechazaba la comparación en las
+  listas SAST/SCA.
+
+### Deudas conocidas
+
+- **Autorización granular**: cualquier usuario autenticado puede
+  aprobar/descartar cualquier parche. En producción se querrá limitar
+  a los dueños del repo (RF-SEC-01). Dejo TODO en el endpoint.
+- **Parse del project_id del repo**: `publish_single_patch_task` saca
+  el namespace del URL con un regex porque no persistimos el
+  `gitlab_project_id` en `Repository.gitlab_project_id` como string
+  compatible con la API path. Está marcado con `TODO(RF-SEC)`.
+- **El dashboard aún no filtra por `needs_review`**: aparece como badge
+  en la lista pero no hay vista agrupada "pendientes de revisión". Lo
+  dejo para una iteración de UX; técnicamente ya se puede filtrar
+  pasando `patch_state=needs_review` al endpoint `/api/v1/findings`.
+
+### Impacto en métricas
+
+- Habilita medir **tasa de aprobación humana**: `patches con
+  patch_approved_by_human / (approved + discarded_by_human)`. Dato
+  nuevo para Chapter VI que antes no existía (los parches en
+  `validated` sin publicar no eran distinguibles de los auto-publicados
+  en curso).
+- No cambia los KPIs actuales: `rule_cleared_proxy_rate` sigue mirando
+  gates, no decisión humana.
+
+### Cómo lo verifiqué
+
+- `tests/test_patches_endpoints.py` (7 tests nuevos):
+  - `publish` 409 si el estado no es `needs_review` (no se puede
+    "aprobar" un parche ya descartado o ya publicado).
+  - `publish` flipea estado a `validated` sincrónicamente y encola la
+    task con `patch_id` + `actor_user_id`.
+  - `publish` hace rollback a `needs_review` si Celery `delay()` tira
+    (503) — no deja al reviewer sin opción de retry.
+  - `publish` 404 si el patch no existe.
+  - `discard` sin body setea estado `discarded`.
+  - `discard` con `reason` persiste la razón y el `actor_username` en
+    el `EventLog`.
+  - `discard` 409 si el estado no es `needs_review`.
+- Suite backend: **166 passed, 11 skipped** (vs 159 antes).
+- Suite frontend: 6/6 vitest + `tsc -b` limpio.
