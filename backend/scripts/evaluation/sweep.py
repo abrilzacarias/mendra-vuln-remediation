@@ -70,6 +70,11 @@ FULL_PRESET: dict[str, dict] = {
     "top_p_0.9":           {"top_p": 0.9},
     "top_p_0.5":           {"top_p": 0.5},
     "spanish_output":      {"output_language": "spanish"},
+    # Seed variance (bug D consequence): with the canonical seed removed and
+    # replaced per-run, we can measure how much of the across-config variance
+    # is actually attributable to configuration vs. sampling noise.
+    "seed_17":             {"seed": 17},
+    "seed_99":             {"seed": 99},
 }
 
 
@@ -137,6 +142,8 @@ def _flatten_row(config_name: str, r: CaseResult) -> dict[str, Any]:
 
 def _print_oneline(row: dict) -> None:
     def mark(v):
+        # `·` means "did not run / not verified" (None); distinguishing it
+        # from "✗" (verified fail) matters for aggregates and for Chapter VI.
         if v is True: return "✓"
         if v is False: return "✗"
         return "·"
@@ -175,53 +182,100 @@ def _csv_safe(v):
 
 
 def _write_summary(out_dir: Path, configs: dict, cases: list[str], rows: list[dict]) -> None:
-    """Markdown summary — one row per config, showing aggregate pass rates."""
-    totals = {name: {"n": 0, "detected": 0, "proposed": 0, "compile": 0,
-                     "rule_cleared": 0, "tests_pass": 0, "time": 0.0}
-              for name in configs}
+    """Markdown summary — one row per config, showing aggregate pass rates.
+
+    Three-valued accounting (bug B fix): each boolean gate (`syntactic_valid`,
+    `rule_cleared`, `scope_ok`, `tests_pass`) can be True (verified pass),
+    False (verified fail) or None (did not run — toolchain missing, abstention
+    short-circuit, …). Previously `bool(None) == False` folded "unverified"
+    into "failed" and biased every rate downward. We now track verified-passes
+    over verified-runs; unverified rows do not inflate the denominator.
+    """
+    def _three_valued_denom(key_num: str, key_runs: str):
+        return key_num, key_runs
+
+    totals = {
+        name: {
+            "n": 0,
+            "detected": 0,
+            "proposed": 0,
+            # (hits, verified_runs) pairs for each three-valued gate
+            "compile_pass": 0, "compile_runs": 0,
+            "rule_cleared_pass": 0, "rule_cleared_runs": 0,
+            "scope_pass": 0, "scope_runs": 0,
+            "tests_pass_pass": 0, "tests_pass_runs": 0,
+            "time": 0.0,
+        }
+        for name in configs
+    }
+
+    def _tally(t: dict, hits_key: str, runs_key: str, value):
+        if value is None:
+            return
+        t[runs_key] += 1
+        if value is True:
+            t[hits_key] += 1
+
     for r in rows:
         name = r["config_name"]
         t = totals[name]
         t["n"] += 1
         t["detected"] += int(bool(r.get("detected")))
         t["proposed"] += int(bool(r.get("patch_proposed")))
-        t["compile"] += int(bool(r.get("syntactic_valid")))
-        t["rule_cleared"] += int(bool(r.get("rule_cleared")))
-        t["tests_pass"] += int(bool(r.get("tests_pass")))
+        _tally(t, "compile_pass", "compile_runs", r.get("syntactic_valid"))
+        _tally(t, "rule_cleared_pass", "rule_cleared_runs", r.get("rule_cleared"))
+        _tally(t, "scope_pass", "scope_runs", r.get("scope_ok"))
+        _tally(t, "tests_pass_pass", "tests_pass_runs", r.get("tests_pass"))
         t["time"] += float(r.get("elapsed_seconds") or 0)
 
     def pct(num, den): return f"{(num / den * 100):.0f}%" if den else "—"
+
+    # Bug F — surface the ruleset the harness ran under so Chapter VI can
+    # compare apples to apples. The harness overrides SEMGREP_RULES=auto at
+    # import time (see harness.py); we document that here.
+    import os as _os
+    rules_used = _os.environ.get("SEMGREP_RULES", "p/owasp-top-ten (default)")
+
     lines = []
     lines.append(f"# Sweep summary\n")
     lines.append(f"- Run: `{out_dir.name}`")
     lines.append(f"- Cases: {len(cases)} — {', '.join(cases)}")
-    lines.append(f"- Configs: {len(configs)}\n")
-    lines.append("| config | detected | proposed | compiles | rule cleared | tests pass | avg time |")
-    lines.append("|---|---|---|---|---|---|---|")
+    lines.append(f"- Configs: {len(configs)}")
+    lines.append(f"- Semgrep ruleset: `{rules_used}` "
+                 f"(production default is `p/owasp-top-ten`)")
+    lines.append(f"- Rates below use three-valued accounting: percentages "
+                 f"are over VERIFIED runs only (None/not-run excluded).\n")
+    lines.append("| config | detected | proposed | compiles | rule cleared | scope ok | tests pass | avg time |")
+    lines.append("|---|---|---|---|---|---|---|---|")
     for name, t in totals.items():
         if t["n"] == 0:
-            lines.append(f"| {name} | — | — | — | — | — | — |")
+            lines.append(f"| {name} | — | — | — | — | — | — | — |")
             continue
         avg_time = f"{t['time'] / t['n']:.1f}s"
         lines.append(
             f"| {name} "
             f"| {pct(t['detected'], t['n'])} "
             f"| {pct(t['proposed'], t['n'])} "
-            f"| {pct(t['compile'], t['n'])} "
-            f"| {pct(t['rule_cleared'], t['n'])} "
-            f"| {pct(t['tests_pass'], t['n'])} "
+            f"| {pct(t['compile_pass'], t['compile_runs'])} "
+            f"| {pct(t['rule_cleared_pass'], t['rule_cleared_runs'])} "
+            f"| {pct(t['scope_pass'], t['scope_runs'])} "
+            f"| {pct(t['tests_pass_pass'], t['tests_pass_runs'])} "
             f"| {avg_time} |"
         )
     lines.append("")
     lines.append("## Winner per metric")
-    for key, label in [
-        ("tests_pass", "Functional adequacy (tests pass)"),
-        ("rule_cleared", "Rule cleared"),
-        ("compile", "Syntactic validity"),
-        ("proposed", "Patch proposed"),
-    ]:
-        best = max(totals.items(), key=lambda kv: kv[1][key] / max(kv[1]["n"], 1))
-        lines.append(f"- **{label}**: `{best[0]}` — {pct(best[1][key], best[1]['n'])}")
+    winner_specs = [
+        ("tests_pass", "Functional adequacy (tests pass)", "tests_pass_pass", "tests_pass_runs"),
+        ("rule_cleared", "Rule cleared", "rule_cleared_pass", "rule_cleared_runs"),
+        ("compile", "Syntactic validity", "compile_pass", "compile_runs"),
+    ]
+    for _key, label, pass_k, runs_k in winner_specs:
+        candidates = [(n, t) for n, t in totals.items() if t[runs_k] > 0]
+        if not candidates:
+            lines.append(f"- **{label}**: — (no verified runs)")
+            continue
+        best = max(candidates, key=lambda kv: kv[1][pass_k] / kv[1][runs_k])
+        lines.append(f"- **{label}**: `{best[0]}` — {pct(best[1][pass_k], best[1][runs_k])}")
 
     (out_dir / "summary.md").write_text("\n".join(lines), encoding="utf-8")
 

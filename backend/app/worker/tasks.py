@@ -214,7 +214,9 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
             _ = (config.severity_threshold,
                  list(config.exclusion_paths or []),
                  list(config.excluded_rules or []),
-                 config.output_language)
+                 config.output_language,
+                 config.few_shot_count,
+                 config.model_override)
 
         active_fingerprints = _load_active_fingerprints(session, repository_id)
         session.expunge_all()
@@ -223,6 +225,11 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     # when there is no Configuration row yet (fresh repo). The user_template
     # already interpolates this; we were just never passing it.
     output_language = (config.output_language or "english") if config else "english"
+    # Chapter VI ablation variables surfaced as per-repo config. Defaults match
+    # the ablation winners from Inc 6; a repo can tighten them (more examples,
+    # bigger model) without affecting other tenants.
+    few_shot_n = (config.few_shot_count if config and config.few_shot_count is not None else 1)
+    llm_model_for_repo = (config.model_override if config and config.model_override else None)
 
     kept = filter_findings(findings, config)
     log.info("remediation.gate", total=len(findings), kept=len(kept),
@@ -271,9 +278,15 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
             # findings carry a real credential in the file; we persist it
             # masked, but the LLM would otherwise get it in cleartext inside
             # the target unit. Invariant 6 + minimising blast radius.
+            from app.remediation.few_shot import few_shot_block
             from app.remediation.redact import redact_secrets_for_llm
             prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
-            patch_dto = propose_patch(finding, prompt_unit, output_language=output_language)
+            patch_dto = propose_patch(
+                finding, prompt_unit,
+                few_shot_examples=few_shot_block(few_shot_n),
+                output_language=output_language,
+                model=llm_model_for_repo,
+            )
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"

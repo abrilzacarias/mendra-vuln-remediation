@@ -1769,3 +1769,248 @@ Dos optimizaciones independientes, ambas quirúrgicas:
 
 - Tests unitarios de las dos optimizaciones.
 - Suite backend completa: **227 passed, 14 skipped** (vs 225/14 antes).
+
+---
+
+## Phase 1b — ítem eval (bugs A–F): preparar el harness para Inc 6
+
+### Contexto
+
+Auditoría del harness de evaluación antes de re-correr el sweep para
+Chapter VI. Identificados seis bugs que sesgan directamente las
+variables medidas o rompen la reproducibilidad. Corregidos en un
+único commit porque están acoplados.
+
+### Bug A — doble splice en el harness (CRÍTICO)
+
+`scripts/evaluation/harness.py` escribía el patch al disco **antes**
+de llamar a `check_regression`:
+
+```python
+file_path.write_text(patched_source, ...)   # disco ahora parchado
+regression = check_regression(finding, patch.fixed_code, work_dir, ...)
+```
+
+`check_regression` lee el archivo "original" desde disco y aplica el
+patch **otra vez** internamente. Como el disco ya tenía el contenido
+parchado, `apply_patch` sobre un archivo ya-parchado produce un
+splice corrupto: para fixes que cambian cantidad de líneas (agregar
+`import os`, dividir funciones), parte del `fixed_code` se duplica.
+
+Impacto medido: `rule_cleared` sistemáticamente **subreportado** para
+cualquier config donde el modelo agrega imports o reestructura.
+Especialmente visible en el case CWE-798 (hardcoded secret) y
+CWE-89 (SQL injection con `html.escape` o `parameterize`).
+
+Fix: mover el `write_text` DESPUÉS de `check_regression`. VAL-01 y
+GATE-02 ya usan scratch copies internas; pytest sí necesita el disco
+parchado, así que se escribe justo antes del step 5.
+
+### Bug B — `None` colapsado como `False` en el aggregator
+
+`sweep.py:_write_summary`:
+
+```python
+t["compile"] += int(bool(r.get("syntactic_valid")))
+```
+
+`syntactic_valid` es `bool | None` desde ítem 4 (validator devuelve
+`None` cuando el toolchain falta). `bool(None) == False` → la fila
+no-verificada se cuenta como falla. El `summary.md` reportaba
+porcentajes **sesgados hacia abajo** proporcional a la fracción de
+no-verificados.
+
+Fix: aggregator de **tres valores** idéntico al de `metrics.py`
+(ítem 5). Para cada gate (`syntactic_valid`, `rule_cleared`,
+`scope_ok`, `tests_pass`) se mantienen `pass_count` y `runs_count`;
+`None` no incrementa ninguno de los dos. La tabla reporta
+`pass / runs`, nunca `pass / N`.
+
+Añadido también `scope_ok` a la tabla (antes se mostraba combinado
+con `rule_cleared`), para que el analista pueda ver qué gate
+rechaza más.
+
+### Bug C — el harness no aplica redacción de secretos
+
+`harness.py:230` llamaba a `propose_patch(finding, unit.text, ...)`
+sin pasar por `redact_secrets_for_llm` (ítem 10a). Para el case
+CWE-798 el LLM ve en el harness el secreto literal (`"abril123"`)
+pero el marker `<REDACTED:...>` en producción → dos poblaciones
+distintas, el número reportado no refleja producción.
+
+Fix: `prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line,
+finding)` antes de `propose_patch`. Paridad bit-exact con el worker.
+
+### Bug D — Ollama sin seed canónico
+
+`llm.py:_call_ollama` tenía `temperature=0` + `top_p=0.1` pero sin
+`seed`. CUDA ops no son bit-exact entre runs → dos corridas del
+mismo config pueden producir distintos tokens cuando hay empates en
+los logits. Para Chapter VI necesitamos reproducibilidad numérica.
+
+Fix: nuevo setting `settings.llm_seed: int = 42` (seed canónico de
+producción) + agregado a las options por default. Expuesto como
+override en el sweep (`"seed": 17/99`) para medir la varianza por
+muestreo, que es información que la tesis debería reportar.
+
+### Bug E — `prompt_tokens` no persistido en `CaseResult`
+
+El ítem 9 agregó `Patch.prompt_tokens` para que Chapter VI pueda
+responder *"¿los parches malos están cerca del límite de contexto?"*.
+El harness lo ignoraba, así que el CSV de Inc 6 no tenía ese dato.
+
+Fix: nuevo campo `CaseResult.prompt_tokens: int | None`, propagado
+desde `patch.prompt_tokens` después de `propose_patch`.
+
+### Bug F — ruleset de Semgrep no documentado en `summary.md`
+
+`harness.py:39` fuerza `SEMGREP_RULES=auto` al import (los cases
+cubren CWE-22 y CWE-918 que `p/owasp-top-ten` no detecta). Es
+intencional pero el `summary.md` no lo decía — un lector de Chapter
+VI compararía estos números con producción (`p/owasp-top-ten`) sin
+saber que son rulesets distintos.
+
+Fix: el summary ahora incluye el ruleset usado en el header, con
+nota explícita de que producción usa `p/owasp-top-ten`.
+
+### Costo asumido
+
+- `harness.py`: reorden del step 5 (post-regression), import de
+  `redact_secrets_for_llm`, nuevo kwarg `seed` en el options_override,
+  nuevo field `prompt_tokens` en `CaseResult`.
+- `sweep.py`: reescritura de `_write_summary` para three-valued
+  accounting, agregado `seed_17` / `seed_99` al FULL_PRESET, fix de
+  `_print_oneline` para distinguir None.
+- `config.py`: nuevo setting `llm_seed`.
+- `llm.py`: default `seed` en las options.
+- 4 tests nuevos en `test_eval_sweep_summary.py` que guardan contra
+  regresión de los bugs B y F.
+
+### Deuda
+
+- **Los sweeps anteriores quedan invalidados** como baseline.
+  `outputs/sweep_20261022_205336/` (del 22-oct, pre-fix) tiene
+  números con los sesgos A y B. Chapter VI debe reportar solo
+  números post-fix.
+- `inspect_results.py` (si existe lectura analítica) debería
+  actualizarse si asume `syntactic_valid` como bool estricto. Chequeo
+  pendiente.
+
+### Impacto esperado en los números de Inc 6
+
+- **`rule_cleared`** sube respecto al sweep previo. El bug A lo
+  tenía artificialmente abajo; cuánto depende del porcentaje de
+  parches que agregan líneas (los que agregan `import os` eran los
+  más afectados).
+- **`syntactic_valid`** sube levemente para cualquier config donde
+  el validator devolvía `None` (nuestro set actual son 5 Python
+  cases, así que ~ningún impacto; relevante si Chapter VI incluye
+  cases en TS).
+- **CWE-798 (hardcoded secret)**: cambia la población medida — ahora
+  el modelo ve `<REDACTED:...>` como en producción, no el valor
+  real. La tasa de fix para ese CWE puede subir (el modelo entiende
+  mejor "aquí hay un secreto, reemplazá por env var" que
+  "aquí hay un literal, hacé algo") o bajar (si dependía de ver el
+  valor real). Es información cualitativa relevante para el jurado.
+- **Reproducibilidad**: con seed fijo, correr el mismo config dos
+  veces produce resultados bit-exact. Antes podía variar
+  silenciosamente.
+
+### Cómo lo verifiqué
+
+- `tests/test_eval_sweep_summary.py` (4 tests nuevos): `None` no entra
+  al denominador, el porcentaje con fallos reales se calcula bien,
+  "todos None" renderiza `—` en lugar de `0%`, header documenta
+  ruleset usado.
+- Smoke-test de import: harness + sweep cargan, `CaseResult` tiene
+  el nuevo campo, los presets siguen bien formados.
+- Suite backend: **231 passed, 14 skipped** (vs 227/14 antes).
+
+---
+
+## Phase 1b — ítem Tier-1: `few_shot_count` + `model_override` per-repo
+
+### Contexto
+
+Clasificación de configuración en tres tiers, propuesta durante el
+review previo a Inc 6:
+
+- **Tier 1 (per-repo UI)**: variables que son decisión del dueño del
+  repo. Hoy la `Configuration` tiene `severity_threshold`,
+  `confidence_threshold` (ítem 8), `output_language` (ítem 11),
+  `exclusion_paths`, `excluded_rules`.
+- **Tier 2 (env vars)**: variables del instance / hardware
+  (`LLM_NUM_CTX`, `LLM_MODEL`, `LLM_SEED`, `SEMGREP_RULES`,
+  `TOKEN_ENCRYPTION_KEY`).
+- **Tier 3 (fijo)**: invariantes del método (temperature=0,
+  `format="json"`, `max_lines=400`, GATE-02).
+
+El sweep del Inc 6 mide dos variables Tier-1 que no estaban
+expuestas: `few_shot_count` y `model_override`. Exponerlas antes de
+correr el sweep significa que el ablation **también valida** la
+elección del default, y la UI nace con el default empíricamente
+justificado.
+
+### Decisión
+
+Agregar dos columnas al modelo `Configuration`:
+
+- `few_shot_count: Mapped[int] = mapped_column(Integer, default=1)` —
+  número de ejemplos del `few_shot_block` prepended al prompt. Rango
+  efectivo 0..3 (clamp automático en `few_shot_block`). Default 1
+  queda como placeholder hasta que el sweep valide el ganador.
+- `model_override: Mapped[str | None] = mapped_column(String(100),
+  nullable=True)` — modelo específico para este repo; NULL cae al
+  `settings.llm_model` global.
+
+El third candidato `require_tests_pass` queda fuera: no es variable
+medida en Chapter VI (es política post-decisión), y agregarla sin
+estudio ablativo no aporta a la tesis.
+
+### Compartir few-shot entre worker y harness
+
+El `_few_shot_block` vivía solo en `harness.py` (3 ejemplos
+hardcoded). El worker nunca pasaba `few_shot_examples` → siempre era
+`"(no worked examples available)"` en producción. **El sweep medía
+una población distinta a la que corría en producción.**
+
+Movido a `app/remediation/few_shot.py` compartido. Ahora:
+
+- Harness: `from app.remediation.few_shot import few_shot_block as
+  _few_shot_block`.
+- Worker: `few_shot_block(config.few_shot_count)`.
+
+Chapter VI y producción miden el mismo prompt bit-exact.
+
+### Costo asumido
+
+- Migración `772138c526f2_configuration_few_shot_count_and_model_
+  override`: 2 columnas nuevas, nullable y default (safe).
+- Nuevo módulo `app/remediation/few_shot.py` (~55 líneas): examples
+  + `few_shot_block(n)` + `MAX_FEW_SHOT`.
+- `tasks.py` `_remediate_findings`: pre-carga `few_shot_count` y
+  `model_override`, pasa a `propose_patch`.
+- 4 tests en `test_few_shot.py`: zero/one/three/clamp.
+- 3 tests nuevos en `test_remediation_integration.py`:
+  few_shot_count=3 llega al LLM; model_override="qwen2.5-coder:14b"
+  llega al LLM; model_override=None cae al default global.
+
+### Impacto esperado
+
+- **Chapter VI**: la variable `few_shot` del sweep **ahora refleja la
+  realidad del worker**. Antes el sweep variaba un knob que el
+  worker ignoraba → el ablation era contrafactual. Ahora es real.
+- **UI**: el `ConfigPage.tsx` sigue siendo mockup; cuando se wiree a
+  la API, los dos campos ya existen en el backend. Scope para la
+  tesis: dejar documentada la arquitectura; implementar la UI es
+  nice-to-have post-defensa.
+- **Default `few_shot_count=1`**: provisional. El sweep de Inc 6 va
+  a devolver el ganador empírico (plausiblemente 1 o 3) y lo
+  cambiamos como última corrección antes de la defensa.
+
+### Cómo lo verifiqué
+
+- 7 tests nuevos (4 unit + 3 integration), todos verdes.
+- Smoke test: `harness` sigue importando `_few_shot_block` sin
+  cambios en los call-sites.
+- Suite backend: **238 passed, 14 skipped** (vs 231/14 antes).
