@@ -31,6 +31,15 @@ from typing import Any
 
 import yaml
 
+# Windows consoles default to cp1252 which rejects the ✓/✗/· marks used by
+# `_print_oneline`. Reconfigure before any print happens; if the terminal
+# does not support UTF-8 (very old Windows), the print marks degrade to ASCII.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except (AttributeError, OSError):
+    pass
+
 # Make `app.*` + harness importable when run from backend/
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
