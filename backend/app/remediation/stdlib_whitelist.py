@@ -36,10 +36,14 @@ STDLIB_WHITELIST: dict[str, frozenset[str]] = {
         "json",       # structured parse instead of eval
         "pathlib",    # safer Path over string joins
         "typing",     # type annotations added as part of a fix
+        "socket",     # gethostbyname for SSRF host-range checks
+        "ipaddress",  # is_private / is_loopback for SSRF defense
+        "ast",        # literal_eval replaces eval() for code-injection fix
     }),
     "py": frozenset({  # alias
         "os", "secrets", "hashlib", "hmac", "html", "urllib", "shlex",
         "subprocess", "re", "base64", "json", "pathlib", "typing",
+        "socket", "ipaddress", "ast",
     }),
     "javascript": frozenset({
         "crypto",       # randomBytes, timingSafeEqual

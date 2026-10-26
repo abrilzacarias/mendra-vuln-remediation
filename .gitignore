@@ -24,3 +24,9 @@ Thumbs.db
 NOTES.md
 SESSION.md
 ROADME.md
+
+# Claude Code local state (scheduled tasks, local settings)
+.claude/
+
+# Evaluation sweep outputs — reproducible from `python -m scripts.evaluation.sweep`
+backend/scripts/evaluation/outputs/

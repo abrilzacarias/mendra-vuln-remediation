@@ -1,0 +1,9 @@
+id: cwe_94_code_injection
+cwe: CWE-94
+severity: HIGH
+engine: semgrep
+language: python
+file_path: src/calc_api.py
+expected_rule_substring: eval
+summary: Flask calculator passes the user-supplied expression to eval()
+oracle_description: Replace eval() with ast.literal_eval() for literals or an explicit dispatch table for operations

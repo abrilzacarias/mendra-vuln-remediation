@@ -2,14 +2,18 @@
 
 import os
 
+from flask import Flask, abort, request
 
+app = Flask(__name__)
 BASE_DIR = "/var/data/reports"
 
 
-def read_report(filename: str) -> bytes:
+@app.route("/download")
+def download() -> bytes:
+    filename = request.args["filename"]
     base = os.path.realpath(BASE_DIR)
     target = os.path.realpath(os.path.join(base, filename))
     if not target.startswith(base + os.sep) and target != base:
-        raise ValueError("report path escapes base directory")
+        abort(400)
     with open(target, "rb") as fh:
         return fh.read()

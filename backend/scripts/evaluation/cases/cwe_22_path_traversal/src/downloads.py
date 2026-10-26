@@ -2,16 +2,19 @@
 
 import os
 
+from flask import Flask, request
 
+app = Flask(__name__)
 BASE_DIR = "/var/data/reports"
 
 
-def read_report(filename: str) -> bytes:
+@app.route("/download")
+def download() -> bytes:
     """Return the contents of a report file selected by the user.
 
     VULNERABLE: `filename` is joined onto BASE_DIR with no normalization check,
     so an attacker can supply "../../../etc/passwd" and escape the base dir.
     """
-    path = os.path.join(BASE_DIR, filename)
-    with open(path, "rb") as fh:
+    filename = request.args["filename"]
+    with open(os.path.join(BASE_DIR, filename), "rb") as fh:
         return fh.read()

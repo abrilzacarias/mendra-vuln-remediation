@@ -5,6 +5,12 @@
     "secure_pattern": "Pass command arguments as a list to subprocess with shell=False. Never use os.system or shell=True with user input. Validate against an allow-list when the command is parameterized.",
     "canonical_fix_shape": "Replace os.system(cmd_str) with subprocess.run([cmd, arg1, arg2], shell=False, check=True). Replace shell=True with explicit argument list."
   },
+  "CWE-94": {
+    "name": "Improper Control of Generation of Code (Code Injection)",
+    "definition": "The product constructs all or part of a code segment using externally-influenced input, but does not neutralize or incorrectly neutralizes special elements that could modify the syntax or behavior of the intended code segment.",
+    "secure_pattern": "Never pass untrusted input to eval, exec or compile. For arithmetic, use ast.literal_eval or an explicit parser. For deserialization, use json.loads. If a dynamic dispatch is unavoidable, map the input to a function via an explicit dictionary and reject keys that are not in the map.",
+    "canonical_fix_shape": "Replace eval(user_input) with ast.literal_eval(user_input) for literals, or with a dictionary dispatch on allowed operations. Remove exec on user input entirely."
+  },
   "CWE-79": {
     "name": "Cross-site Scripting (XSS)",
     "definition": "The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page served to other users.",

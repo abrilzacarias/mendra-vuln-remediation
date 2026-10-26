@@ -63,8 +63,14 @@ def check_regression(
     patched_source = apply_patch(original_source, fixed_code, unit_start_line, unit_end_line)
 
     # --- diff scope check (cheap; do it first) ---
+    # RF-GATE-02: the LLM is handed the extracted target unit as its editing
+    # surface and asked to return the whole unit rewritten. Judge the diff
+    # against the same range. Fall back to the finding's own lines if the
+    # caller did not pass unit coordinates (legacy whole-file-replace path).
+    scope_start = unit_start_line or finding.start_line
+    scope_end = unit_end_line or finding.end_line
     in_scope, oos = _diff_in_scope(
-        original_source, patched_source, finding.start_line, finding.end_line,
+        original_source, patched_source, scope_start, scope_end,
         language=finding.language,
     )
 

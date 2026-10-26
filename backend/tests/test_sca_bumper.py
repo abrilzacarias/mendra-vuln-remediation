@@ -109,3 +109,88 @@ def test_apply_patch_adds_trailing_newline():
     original = "a\nb\n"
     patched = apply_patch(original, "no newline", start_line=1, end_line=1)
     assert patched.endswith("\n")
+
+
+# ── apply_patch stdlib-import relocation ────────────────────────────────────
+
+
+def test_apply_patch_relocates_leading_stdlib_import_above_decorator():
+    """Regression: when the LLM returns a decorated-function fix with a
+    leading `import X` at the top of fixed_code, the import must land in
+    the file's import block — NOT between the decorator and the def."""
+    original = (
+        '"""docstring"""\n'
+        "\n"
+        "from flask import Flask, request\n"
+        "\n"
+        "app = Flask(__name__)\n"
+        "\n"
+        "\n"
+        "@app.route('/greet')\n"
+        "def greet():\n"
+        "    name = request.args['name']\n"
+        "    return f'<p>Hello, {name}!</p>'\n"
+    )
+    fixed_unit = (
+        "import html\n"
+        "\n"
+        "def greet():\n"
+        "    name = request.args['name']\n"
+        "    return f'<p>Hello, {html.escape(name)}!</p>'\n"
+    )
+    # target unit is lines 9-11 (the `def greet` function, excluding decorator)
+    patched = apply_patch(original, fixed_unit, start_line=9, end_line=11)
+    # `import html` must appear at module level, not between decorator and def
+    import ast
+    ast.parse(patched)  # must not SyntaxError
+    assert "import html" in patched
+    # The order: `from flask ...` then `import html` then everything else
+    flask_idx = patched.index("from flask import")
+    html_idx = patched.index("import html")
+    greet_idx = patched.index("def greet")
+    assert flask_idx < html_idx < greet_idx
+
+
+def test_apply_patch_deduplicates_existing_stdlib_imports():
+    original = (
+        "import os\n"
+        "\n"
+        "def read():\n"
+        "    return os.environ['K']\n"
+    )
+    fixed_unit = (
+        "import os\n"
+        "\n"
+        "def read():\n"
+        "    return os.environ.get('K', '')\n"
+    )
+    patched = apply_patch(original, fixed_unit, start_line=3, end_line=4)
+    # `import os` appears exactly once
+    assert patched.count("import os\n") == 1
+
+
+def test_apply_patch_only_moves_stdlib_imports_not_third_party():
+    """Non-stdlib imports in fixed_unit MUST stay where the LLM put them —
+    the stdlib_whitelist is the trust boundary for relocation."""
+    original = (
+        "def f():\n"
+        "    return 1\n"
+    )
+    fixed_unit = (
+        "import requests\n"  # NOT stdlib
+        "\n"
+        "def f():\n"
+        "    return requests.get('x')\n"
+    )
+    patched = apply_patch(original, fixed_unit, start_line=1, end_line=2)
+    # requests import is NOT relocated — stays inside the body
+    assert patched.startswith("import requests\n")
+
+
+def test_apply_patch_handles_non_python_source():
+    """For non-Python original, apply_patch falls back to the plain splice."""
+    original = "line1\nline2\n{broken python}\nline4\n"
+    fixed_unit = "import html\nreplacement\n"
+    patched = apply_patch(original, fixed_unit, start_line=2, end_line=3)
+    # No relocation attempted; naive splice behavior
+    assert "import html\nreplacement\n" in patched

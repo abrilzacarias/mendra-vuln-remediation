@@ -44,6 +44,31 @@ _EXAMPLES: list[str] = [
         "    if not API_KEY:\n"
         "        raise RuntimeError(\"API_KEY env var is required\")\n"
     ),
+    (
+        "CWE-918 — Server-side request forgery (SSRF)\n"
+        "The host is resolved and compared against private/loopback/link-local\n"
+        "ranges; public URLs still go through. socket + ipaddress are stdlib.\n"
+        "Before:\n"
+        "    def fetch(url):\n"
+        "        return urllib.request.urlopen(url).read()\n"
+        "After:\n"
+        "    import ipaddress\n"
+        "    import socket\n"
+        "    import urllib.parse\n"
+        "    import urllib.request\n"
+        "    def fetch(url):\n"
+        "        p = urllib.parse.urlparse(url)\n"
+        "        if p.scheme not in (\"http\", \"https\"):\n"
+        "            raise ValueError(f\"disallowed scheme: {p.scheme!r}\")\n"
+        "        try:\n"
+        "            ip = ipaddress.ip_address(socket.gethostbyname(p.hostname or \"\"))\n"
+        "        except (socket.gaierror, ValueError):\n"
+        "            raise ValueError(f\"cannot resolve host: {p.hostname!r}\")\n"
+        "        if (ip.is_loopback or ip.is_private or ip.is_link_local\n"
+        "                or ip.is_reserved or ip.is_multicast):\n"
+        "            raise ValueError(f\"disallowed host: {p.hostname!r}\")\n"
+        "        return urllib.request.urlopen(url).read()\n"
+    ),
 ]
 
 

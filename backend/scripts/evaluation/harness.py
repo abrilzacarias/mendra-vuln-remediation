@@ -30,12 +30,14 @@ import yaml
 # Make `app.*` importable when running from the repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-# Default Semgrep to the broader `auto` ruleset for the eval harness only.
-# The production path (settings.semgrep_rules → p/owasp-top-ten) stays as-is;
-# we override it here because the dev cases cover CWEs that OWASP's narrow
-# OWASP Top 10 ruleset doesn't catch (e.g. CWE-22 path traversal rules are
-# only in p/security-audit or auto). The sweep can override SEMGREP_RULES
-# via config to compare.
+# Default Semgrep to `auto` for the eval harness only. The production path
+# (settings.semgrep_rules → p/owasp-top-ten) stays as-is; we override it
+# here because the dev cases cover CWEs that OWASP's narrow OWASP Top 10
+# ruleset doesn't catch. `auto` lets Semgrep pick the right pack per file
+# and empirically catches 4 of 5 eval cases (all except cwe_22, which
+# needs a taint source — not a ruleset issue). The multi-ruleset engine
+# capability (whitespace-split, additive --config flags) stays in place
+# for production use. The sweep can override SEMGREP_RULES via config.
 os.environ.setdefault("SEMGREP_RULES", "auto")
 
 from app.engines import gitleaks as gitleaks_engine  # noqa: E402
@@ -104,7 +106,10 @@ def _run_scan(case: dict, work_dir: Path) -> tuple[list[dict], str]:
         results = semgrep_engine.run_semgrep(work_dir)
         return list(results or []), "semgrep"
     if engine == "gitleaks":
-        results = gitleaks_engine.run_gitleaks(work_dir)
+        # Eval fixtures have no .git; the default history-aware scan returns
+        # empty on them. GATE-02 later uses the same mode (--no-git), so
+        # keeping both scans tree-only also keeps the two passes comparable.
+        results = gitleaks_engine.run_gitleaks(work_dir, scan_tree_only=True)
         return list(results or []), "gitleaks"
     raise ValueError(f"Unknown engine: {engine}")
 

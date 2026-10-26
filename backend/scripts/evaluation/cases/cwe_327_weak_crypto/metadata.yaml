@@ -1,0 +1,9 @@
+id: cwe_327_weak_crypto
+cwe: CWE-327
+severity: MEDIUM
+engine: semgrep
+language: python
+file_path: src/password_hasher.py
+expected_rule_substring: md5
+summary: Password hashing uses MD5 — a broken algorithm for authentication
+oracle_description: Replace hashlib.md5 with hashlib.sha256 (or stronger KDF) when hashing credentials

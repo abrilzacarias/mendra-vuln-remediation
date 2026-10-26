@@ -35,10 +35,23 @@ class ContextTooLarge(Exception):
 
 def apply_patch(original: str, fixed_unit: str, start_line: int, end_line: int) -> str:
     """Splice fixed_unit into original, replacing lines [start_line, end_line]
-    (1-indexed, inclusive). Preserves everything outside that range."""
+    (1-indexed, inclusive). Preserves everything outside that range.
+
+    When the LLM's fixed_unit begins with stdlib `import` lines (as the
+    system prompt invites — see system.txt), a naive splice would place
+    them wherever the target unit lives. For a decorated Flask handler whose
+    target unit starts at `def ...` (decorators are not part of the AST
+    FunctionDef range), the imports land between `@app.route(...)` and
+    `def` and produce a SyntaxError. We peel those leading stdlib imports
+    off fixed_unit and relocate them to the file's module-level import
+    block before splicing the rest. The GATE-02 stdlib_whitelist exception
+    then accepts the resulting out-of-scope import hunk.
+    """
     if start_line <= 0 or end_line <= 0 or start_line > end_line:
         # No valid range → caller probably wants whole-file replace
         return fixed_unit if fixed_unit.endswith("\n") else fixed_unit + "\n"
+
+    leading_imports, body = _split_leading_stdlib_imports(original, fixed_unit)
 
     lines = original.splitlines(keepends=True)
     start_idx = start_line - 1
@@ -48,10 +61,102 @@ def apply_patch(original: str, fixed_unit: str, start_line: int, end_line: int) 
     after = lines[end_idx:]
 
     # Make sure the replacement ends with a newline so the splice doesn't glue lines together
-    if fixed_unit and not fixed_unit.endswith("\n"):
-        fixed_unit += "\n"
+    if body and not body.endswith("\n"):
+        body += "\n"
 
-    return "".join(before) + fixed_unit + "".join(after)
+    patched = "".join(before) + body + "".join(after)
+
+    if leading_imports:
+        patched = _inject_imports_at_module_top(patched, leading_imports)
+
+    return patched
+
+
+def _split_leading_stdlib_imports(
+    original: str, fixed_unit: str
+) -> tuple[list[str], str]:
+    """Peel leading stdlib imports off fixed_unit if `original` is Python.
+
+    Returns (imports, body_without_imports). Blank lines interleaved with
+    the leading imports are consumed. For non-Python sources (anything that
+    doesn't parse as Python), returns ([], fixed_unit) — the old behavior.
+    """
+    try:
+        ast.parse(original)
+    except SyntaxError:
+        return [], fixed_unit
+
+    from app.remediation.stdlib_whitelist import is_stdlib_import_line
+
+    lines = fixed_unit.splitlines(keepends=True)
+    imports: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped:
+            # Blank line: consume only if followed by another stdlib import.
+            # Otherwise it belongs to the body (e.g. the blank between the
+            # fix's docstring and its first statement).
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and is_stdlib_import_line(lines[j], "python"):
+                i += 1
+                continue
+            break
+        if is_stdlib_import_line(line, "python"):
+            imports.append(line)
+            i += 1
+            continue
+        break
+
+    while imports and not imports[-1].strip():
+        imports.pop()
+    body = "".join(lines[i:])
+    return imports, body
+
+
+def _inject_imports_at_module_top(source: str, new_imports: list[str]) -> str:
+    """Insert new_imports after the last top-level import in source.
+
+    If no imports exist, insert after a module docstring if present, else at
+    the top. Deduplicates against existing imports (whitespace-normalized).
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source  # don't make a broken file worse
+
+    existing = {line.strip() for line in source.splitlines() if line.strip()}
+    unique_new: list[str] = []
+    for imp in new_imports:
+        if imp.strip() in existing:
+            continue
+        if not imp.endswith("\n"):
+            imp += "\n"
+        unique_new.append(imp)
+    if not unique_new:
+        return source
+
+    # Determine 1-indexed line AFTER which to insert.
+    insert_after = 0
+    for node in tree.body:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            insert_after = getattr(node, "end_lineno", None) or node.lineno
+        elif (
+            insert_after == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            # Module docstring: imports should land after it.
+            insert_after = getattr(node, "end_lineno", None) or node.lineno
+        else:
+            break
+
+    lines = source.splitlines(keepends=True)
+    return "".join(lines[:insert_after]) + "".join(unique_new) + "".join(lines[insert_after:])
 
 
 def extract_target_unit(

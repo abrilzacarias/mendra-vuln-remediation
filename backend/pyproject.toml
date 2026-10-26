@@ -32,6 +32,12 @@ dev = [
     "ruff==0.8.0",
     "pre-commit==4.0.1",
 ]
+# Dependencies the evaluation harness fixtures need (not runtime deps).
+# Flask powers the cwe_22 fixture: Semgrep's taint-based path-traversal
+# rules only fire inside a Flask handler reading `request.args[...]`.
+eval = [
+    "flask==3.1.0",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]

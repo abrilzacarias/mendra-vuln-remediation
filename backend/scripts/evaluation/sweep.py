@@ -61,6 +61,7 @@ DEFAULT_PRESET: dict[str, dict] = {
     "temp_0.2":               {"temperature": 0.2},
     "few_shot_1":             {"few_shot": 1},
     "few_shot_3":             {"few_shot": 3},
+    "few_shot_4":             {"few_shot": 4},
     "temp_0.2__few_shot_1":   {"temperature": 0.2, "few_shot": 1},
     "num_ctx_4096":           {"num_ctx": 4096},
     "num_ctx_16384":          {"num_ctx": 16384},

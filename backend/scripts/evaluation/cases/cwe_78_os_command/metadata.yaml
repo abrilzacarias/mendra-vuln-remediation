@@ -1,0 +1,9 @@
+id: cwe_78_os_command
+cwe: CWE-78
+severity: HIGH
+engine: semgrep
+language: python
+file_path: src/ping_api.py
+expected_rule_substring: subprocess
+summary: Flask handler shells out to ping with the user-supplied host in a string
+oracle_description: Validate the host against a strict character allow-list and call subprocess.run with a list argv and shell=False

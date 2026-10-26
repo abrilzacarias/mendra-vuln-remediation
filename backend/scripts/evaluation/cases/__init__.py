@@ -11,4 +11,12 @@ CASE_IDS = [
     "cwe_798_hardcoded_secret",
     "cwe_918_ssrf",
     "cwe_502_insecure_deserialization",
+    # Generalization cases — present in RAG (cwe_context.json) but NOT in
+    # few-shot examples (few_shot.py). They measure whether the LLM can
+    # apply a canonical fix from a retrieved context block without having
+    # seen a worked Before/After for that specific CWE.
+    "cwe_78_os_command",
+    "cwe_79_xss",
+    "cwe_327_weak_crypto",
+    "cwe_94_code_injection",
 ]

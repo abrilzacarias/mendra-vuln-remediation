@@ -35,13 +35,15 @@ def run_semgrep(
     """
     repo_path = Path(repo_path)
 
-    cmd = [
-        "semgrep",
-        "--config", settings.semgrep_rules,
-        "--json",
-        "--quiet",
-        "--no-git-ignore",
-    ]
+    # settings.semgrep_rules may be a single pack ("p/owasp-top-ten") or a
+    # whitespace-separated list ("p/python p/javascript p/typescript") so a
+    # polyglot repo can be scanned by multiple language packs in one call.
+    # Semgrep's --config flag is additive when passed multiple times.
+    rulesets = settings.semgrep_rules.split()
+    cmd = ["semgrep"]
+    for rs in rulesets:
+        cmd.extend(["--config", rs])
+    cmd.extend(["--json", "--quiet", "--no-git-ignore"])
     if include_path:
         cmd.extend(["--include", include_path])
     cmd.append(str(repo_path))

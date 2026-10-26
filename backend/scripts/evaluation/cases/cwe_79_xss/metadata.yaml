@@ -1,0 +1,9 @@
+id: cwe_79_xss
+cwe: CWE-79
+severity: HIGH
+engine: semgrep
+language: python
+file_path: src/greet_api.py
+expected_rule_substring: html
+summary: Flask handler interpolates user-supplied name directly into an HTML response
+oracle_description: Escape the user input with html.escape before placing it in the HTML output
