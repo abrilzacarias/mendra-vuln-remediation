@@ -1,15 +1,44 @@
 # Corpus evaluation
 
-Measures the full Mendra pipeline (engines → RF-GATE-01 → RF-SAST-02 →
-RF-LLM-01 / SCA bumper → RF-VAL-01 → RF-GATE-02 → RF-VAL-02 → vcs) on real
-vulnerabilities pinned at real commits, in two separate tracks (SAST and SCA).
-All metrics are absolute; nothing is compared against another tool.
+**Chapter VI (tag `eval-v1`) measures remediation only, starting from
+confirmed vulnerabilities**, in two tracks reported separately:
 
-The harness calls into the same `app/` functions the Celery worker uses. VCS
-always runs as a **dry run**: the worker's own publish helpers
-(`_publish_individual_patch`, `_publish_sca_batch`) build the branch, splice
-and MR body, but receive a client that only records *when* the MR would have
-opened. No branch, commit or MR is ever created.
+- **SAST**: the oracle finding (known vulnerable unit + the case's CWE) →
+  RF-SAST-02 → RF-LLM-01 → RF-VAL-01 → RF-GATE-02 (scope only; "rule cleared"
+  is null) → RF-VAL-02.
+- **SCA**: the real Trivy finding → deterministic bumper (no LLM) → RF-VAL-01
+  → RF-GATE-02 (Trivy re-run + scope) → RF-VAL-02.
+
+Detection is not a variable (it measures Semgrep/Trivy). `eval.detection`
+keeps the production detection numbers as context. The harness calls the same
+`app/` functions as the worker; no MR is opened.
+
+```bash
+python -m eval.prepare  --track sast|sca|all   # reset/clone workspaces at pinned SHAs
+python -m eval.run_eval --track sast|sca|all   # → out/<track>_results.jsonl (resumable)
+python -m eval.report                          # → out/summary.md + out/summary.json
+```
+
+- `run_eval` writes one line per case and skips cases already present, so a
+  crash costs only the case in flight and new corpus cases can be appended
+  later. Infrastructure errors are retried; the last line per id wins.
+- `out/run_metadata.json` records the tag, commit, model digest, Trivy DB
+  date, Semgrep version, hardware, the **first-cut case ids**, and a
+  **frozen-config fingerprint** (model + digest, num_ctx, seed, few-shot,
+  thresholds, hashes of prompts, RAG data, `decision.py`, `few_shot.py`). The
+  runner refuses to append cases if the fingerprint changed.
+- `decide()` receives the **baseline suite** after the patch as its VAL-01
+  signal. The exploit test is used only as the adequacy oracle (it arrives
+  with the fix commit, so feeding it to the matrix would be circular).
+- Per-case fields: `outcome` (proposed / abstention / context_overflow /
+  timeout / malformed / error), syntactic validity, functional adequacy,
+  minimality vs the maintainers' fix, destination (publish / publish_draft /
+  discard + reason), remediation time with per-stage durations, model CWE
+  match, non-empty explanation, confidence, tests excluded as noise.
+  Denominators are fixed in `eval/metrics.py`.
+
+The sections below describe how the corpus was built and validated (frame →
+reproduction → sample), which is unchanged.
 
 `backend/scripts/evaluation/` is a different harness: hand-written fixtures for
 ablation sweeps of prompt and config settings. This one is for measuring the
@@ -17,23 +46,7 @@ pipeline on a reproducible sample of real projects.
 
 ## Running
 
-Requires: Ollama serving `LLM_MODEL` (default `qwen2.5-coder:7b-instruct-q8_0`),
-plus `semgrep`, `trivy` and `git` on PATH. In practice that means the backend
-container, since Semgrep doesn't install on Windows:
-
-```bash
-# from the repo root, with backend deps + tools installed
-python -m backend.eval.prepare        # clone each case at its pinned SHA(s)
-python -m backend.eval.run_eval       # run the pipeline, write out/raw.jsonl
-python -m backend.eval.report         # metrics → out/by_case.csv + out/summary.json
-
-# or inside the backend container (backend/ is mounted at /app)
-docker compose exec backend python -m eval.prepare
-docker compose exec backend python -m eval.run_eval
-docker compose exec backend python -m eval.report
-```
-
-`prepare` and `run_eval` accept `--track sast|sca|all` and `--cases ID,ID`.
+Requires Ollama serving `LLM_MODEL` (canonical: `qwen2.5-coder:7b`), plus `trivy` and `git`; in practice the backend image, run as a throwaway container (see below). `prepare` and `run_eval` accept `--track sast|sca|all` and `--cases ID,ID`. `run_eval` exits early if Ollama is unreachable or the model is not pulled, so an outage never shows up as abstentions.
 
 ### Building the sample: frame → reproduction → seeded draw
 
@@ -72,16 +85,7 @@ docker run --rm --env-file .env -v "$PWD/backend:/app:ro" \
   -v "$PWD/backend/eval/out:/app/eval/out" -v "$PWD/backend/eval/corpus:/app/eval/corpus" \
   -w /app mendra-vuln-remediation-app python -m eval.reproduce --track sast
 ```
-`run_eval` overwrites `out/raw.jsonl` with whatever cases it ran. It exits
-early if a tool is missing, or if Ollama is unreachable or the model isn't
-pulled. Without that check, a down Ollama would show up as model abstentions.
-
-Determinism: SHAs are pinned (branch names are rejected), and the LLM runs
-with `temperature: 0` and the fixed `LLM_SEED`. The run's settings and the
-Mendra commit are written to `out/run_meta.json` and copied into
-`summary.json`. Semgrep uses the production ruleset (`SEMGREP_RULES`, default
-`p/owasp-top-ten`). Override it via the environment if you want to measure
-another ruleset, and report the value you used.
+Determinism: SHAs are pinned (branch names are rejected), and the LLM runs with `temperature: 0` and the fixed `LLM_SEED`.
 
 ## Corpus
 
@@ -153,39 +157,6 @@ SCA, `baseline_test_cmd` must install from the manifest itself** (for example
 `sh -c 'pip install -r requirements.txt && pytest -q'`, or a tox env).
 Otherwise the "after bump" run tests the version that is already installed.
 
-## What each case records
+## Metrics
 
-| Field | SAST | SCA |
-|---|---|---|
-| `detection_vulnerable` | `TP` if a Semgrep finding with the case's CWE overlaps `target_unit`, else `FN` | `TP` if Trivy reports the case's id on `package` in `manifest_path`, else `FN` |
-| `detection_fixed` | `TN` if no finding with that CWE fires on the file at `fixed_commit`, else `FP` | `TN` if Trivy doesn't report the id once the manifest pins `fixed_version`, else `FP` |
-| `stopped_at` | `detection` / `gate` (RF-GATE-01) / `context` (RF-SAST-02 discard) / `model` (abstention) / empty = reached RF-VAL-02 | same, `model` = bumper abstained |
-| `syntactic_valid` | `validator.validate_patch` → `ast.parse` of the patched file | `validator.validate_patch` → the manifest parsed with its own grammar (requirements / TOML / JSON / XML); empty when no parser exists for that format |
-| `exploit_*` | exploit test red before the patch, green after; the "after" result is passed to `decide()` as `tests_pass` | — |
-| `rule_cleared`, `scope_ok` | `regression.check_regression` (RF-GATE-02) | same (Trivy re-run) |
-| `functional_adequate` | syntax ok **and** exploit green after **and** baseline green after | syntax ok **and** id cleared **and** baseline green after |
-| `decision` | `decision.decide(...)` with no per-repo config (thesis defaults 0.85 / 0.5) | same |
-| `time_to_pr_s` | engine emits the finding → dry-run MR is built, for `auto_publish` and `human_review` (reviewer wait excluded: approval is assumed immediate); empty for `discard` | same |
-
-`functional_adequate` is left empty (unverifiable) when the baseline suite was
-not green before the patch, or (SAST) the exploit test did not fail before it.
-In those cases a green result afterwards says nothing about the patch.
-
-Ground-truth-only steps run *before* the clock starts: scanning the fixed
-version, and running the tests before the patch. The baseline suite after the
-patch runs *after* the dry-run MR. So `time_to_pr_s` covers pipeline stages
-only.
-
-## Metrics (`summary.json`, per track and total)
-
-- **Detection**: TPR = TP/(TP+FN) on vulnerable versions; TNR = TN/(TN+FP) on fixed versions.
-- **Abstention rate**: abstentions / (abstentions + attempts). Malformed model
-  output counts as an abstention. An Ollama transport error does not: it is
-  recorded as an `error`.
-- **Syntactic validity, functional adequacy, rule cleared, scope ok**: `rate`
-  is over all attempts (patches with `can_fix: true`, abstentions excluded).
-  `rate_verified` excludes attempts where the check could not run.
-- **Time to PR / time to decision**: n, median, min–max, mean. Split time
-  to PR by `decision` in `by_case.csv` to separate automatic from reviewed MRs.
-- Errored cases (unprepared workspace, engine crash) are counted under
-  `errors` and left out of every rate.
+See the docstring of `eval/metrics.py` for the denominators and `out/summary.md` for the generated tables.
