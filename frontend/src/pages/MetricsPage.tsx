@@ -21,16 +21,12 @@ export function MetricsPage() {
           </div>
           <h1 style={{ marginTop: 2 }}>{t("metrics.title")}</h1>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-          <div className="seg" role="group" aria-label="Period">
-            {(["4w", "12w", "6mo"] as const).map((p) => (
-              <button key={p} type="button" className={period === p ? "on" : ""} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                {t(`metrics.period${p === "4w" ? "4w" : p === "12w" ? "12w" : "6mo"}`)}
-              </button>
-            ))}
-          </div>
-          <span className="chip">{t("metrics.allBranches")}</span>
-          <button type="button" className="btn">{t("metrics.exportCsv")}</button>
+        <div className="seg" role="group" aria-label="Period">
+          {(["4w", "12w", "6mo"] as const).map((p) => (
+            <button key={p} type="button" className={period === p ? "on" : ""} aria-pressed={period === p} onClick={() => setPeriod(p)}>
+              {t(`metrics.period${p === "4w" ? "4w" : p === "12w" ? "12w" : "6mo"}`)}
+            </button>
+          ))}
         </div>
       </div>
 

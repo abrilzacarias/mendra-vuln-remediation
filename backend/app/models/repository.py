@@ -53,6 +53,12 @@ class Configuration(Base, TimestampMixin):
     model_override: Mapped[str | None] = mapped_column(String(100), nullable=True)
     exclusion_paths: Mapped[list] = mapped_column(JSON, default=list)
     excluded_rules: Mapped[list] = mapped_column(JSON, default=list)
+    # Engine and trigger toggles surfaced in the Settings UI. Default True so
+    # existing repos keep the pre-settings behavior (all engines, all triggers).
+    scan_sast_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    scan_sca_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    scan_on_push: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    scan_on_pr: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     repository: Mapped[Repository] = relationship(back_populates="configuration")
 

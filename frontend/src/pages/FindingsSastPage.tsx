@@ -23,9 +23,6 @@ export function FindingsSastPage() {
           <h1 style={{ marginTop: 2 }}>{t("findings.sast.title")}</h1>
           <div className="mu" style={{ fontSize: 13, marginTop: 2 }}>{t("findings.sast.subtitle")}</div>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <button type="button" className="btn">{t("findings.sast.exportSarif")}</button>
-        </div>
       </div>
 
       {status === "loading" && (

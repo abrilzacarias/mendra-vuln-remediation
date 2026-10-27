@@ -12,6 +12,7 @@ from app.api.metrics import router as metrics_router
 from app.api.patches import router as patches_router
 from app.api.repositories import router as repositories_router
 from app.api.scans import router as scans_router
+from app.api.settings import router as settings_router
 from app.api.webhooks import router as webhooks_router
 from app.core.config import settings
 from app.core.logging import configure_logging
@@ -74,3 +75,4 @@ app.include_router(patches_router)
 app.include_router(metrics_router)
 app.include_router(auth_router)
 app.include_router(repositories_router)
+app.include_router(settings_router)

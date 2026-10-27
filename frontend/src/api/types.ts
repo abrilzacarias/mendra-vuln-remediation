@@ -198,6 +198,31 @@ export type ConnectedRepository = {
   added_by_username: string | null;
 };
 
+export type SeverityThreshold = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
+
+export type RepositoryConfiguration = {
+  repository_id: string;
+  scan_sast_enabled: boolean;
+  scan_sca_enabled: boolean;
+  scan_on_push: boolean;
+  scan_on_pr: boolean;
+  severity_threshold: SeverityThreshold;
+  exclusion_paths: string[];
+  excluded_rules: string[];
+};
+
+export type RepositoryConfigurationUpdate = Partial<Omit<RepositoryConfiguration, "repository_id">>;
+
+export type SystemRuntime = {
+  llm_endpoint: string;
+  llm_model: string;
+  llm_temperature: number;
+  llm_num_ctx: number;
+  llm_seed: number;
+  auto_publish_threshold: number;
+  gitlab_url: string;
+};
+
 export type PullRequestSummary = {
   mr_iid: number | null;
   patch_id: string;

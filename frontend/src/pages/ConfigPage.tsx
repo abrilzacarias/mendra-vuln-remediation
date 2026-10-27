@@ -1,32 +1,24 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { settingsApi } from "../api/endpoints";
+import type {
+  RepositoryConfiguration,
+  RepositoryConfigurationUpdate,
+  SeverityThreshold,
+  SystemRuntime,
+} from "../api/types";
+import { useAsync } from "../api/useAsync";
 import { useI18n, type Locale } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 
-type Toggle = {
-  id: string;
-  titleKey: string;
-  descKey: string;
-};
+type SaveState = "idle" | "saving" | "saved" | "error";
+
+const SEVERITY_LEVELS: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 
 export function ConfigPage() {
   const { t, locale, setLocale } = useI18n();
-  const [switches, setSwitches] = useState<Record<string, boolean>>({
-    sast: true, sca: true, push: true, pr: true,
-    syntaxGate: true, testGate: true, airgap: true,
-    blockCritical: true, blockHigh: true, blockMedium: false, blockLow: false,
-  });
-  const toggle = (id: string) => setSwitches((s) => ({ ...s, [id]: !s[id] }));
-
-  const Switch = ({ id, label }: { id: string; label: string }) => (
-    <button
-      type="button"
-      className="sw"
-      role="switch"
-      aria-checked={switches[id] ?? false}
-      aria-label={label}
-      onClick={() => toggle(id)}
-    />
-  );
+  const repoState = useRepos();
+  const selectedRepo = repoState.status === "ready" ? repoState.selected : null;
 
   return (
     <>
@@ -37,196 +29,362 @@ export function ConfigPage() {
           </div>
           <h1 style={{ marginTop: 2 }}>{t("config.title")}</h1>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <Link className="btn" to="/dashboard">{t("config.back")}</Link>
-          <button type="button" className="btn pri">{t("config.save")}</button>
-        </div>
+        <Link className="btn" to="/dashboard">{t("config.back")}</Link>
       </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
-        <nav className="sub" aria-label="Secciones">
-          <a href="#language" className={true ? "" : "on"}>{t("config.section.language")}</a>
-          <a href="#motor">{t("config.section.engine")}</a>
-          <a href="#llm">{t("config.section.llm")}</a>
-          <a href="#politicas">{t("config.section.policy")}</a>
-          <a href="#integraciones">{t("config.section.integrations")}</a>
-        </nav>
-
-        <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
-
-          <section className="card" id="language" aria-labelledby="h-lang">
-            <h2 id="h-lang" style={{ fontSize: 16 }}>{t("config.section.language")}</h2>
-            <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>
-              {t("config.language.caption")}
-            </p>
-            <div className="set" style={{ borderBottom: 0, paddingBottom: 0 }}>
-              <div className="l">
-                <b>{t("config.language.label")}</b>
-              </div>
-              <div className="seg" role="group" aria-label={t("config.language.label")}>
-                {(["en", "es"] as const).map((loc) => (
-                  <button
-                    key={loc}
-                    type="button"
-                    className={locale === loc ? "on" : ""}
-                    aria-pressed={locale === loc}
-                    onClick={() => setLocale(loc as Locale)}
-                  >
-                    {loc === "en" ? t("config.language.english") : t("config.language.spanish")}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <section className="card" id="motor" aria-labelledby="h-motor">
-            <h2 id="h-motor" style={{ fontSize: 16 }}>{t("config.section.engine")}</h2>
-            <p className="mu" style={{ fontSize: 13, margin: "4px 0 6px" }}>{t("config.engine.subtitle")}</p>
-            {ENGINE_TOGGLES.map((tog) => (
-              <div className="set" key={tog.id}>
-                <div className="l">
-                  <b>{t(tog.titleKey)}</b>
-                  <span>{t(tog.descKey)}</span>
-                </div>
-                <Switch id={tog.id} label={t(tog.titleKey)} />
-              </div>
-            ))}
-            <div className="set">
-              <div className="l">
-                <b>{t("config.engine.scheduleTitle")}</b>
-                <span>{t("config.engine.scheduleDesc")}</span>
-              </div>
-              <span className="fld mono" style={{ minWidth: 140 }}>02:00 UTC-3</span>
-            </div>
-            <div className="set">
-              <div className="l">
-                <b>{t("config.engine.excludedTitle")}</b>
-                <span>{t("config.engine.excludedDesc")}</span>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                <span className="tag mono">node_modules/**</span>
-                <span className="tag mono">dist/**</span>
-                <span className="tag mono">**/*.test.ts</span>
-                <button type="button" className="tag" style={{ cursor: "pointer" }}>{t("config.engine.addPath")}</button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card" id="llm" aria-labelledby="h-llm">
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-              <h2 id="h-llm" style={{ fontSize: 16 }}>{t("config.section.llm")}</h2>
-              <span className="tag t-ok"><span className="dot" />{t("config.llm.connected", { ms: 412 })}</span>
-            </div>
-            <p className="mu" style={{ fontSize: 13, margin: "4px 0 6px" }}>{t("config.llm.subtitle")}</p>
-            <div className="set">
-              <div className="l"><b>{t("config.llm.endpointTitle")}</b><span>{t("config.llm.endpointDesc")}</span></div>
-              <label className="fld mono">
-                <input type="text" defaultValue="http://llm.internal:8000/v1" aria-label={t("config.llm.endpointTitle")} />
-              </label>
-            </div>
-            <div className="set">
-              <div className="l"><b>{t("config.llm.modelTitle")}</b><span>{t("config.llm.modelDesc")}</span></div>
-              <span className="fld mono">qwen2.5-coder-32b-instruct ▾</span>
-            </div>
-            <div className="set">
-              <div className="l"><b>{t("config.llm.temperatureTitle")}</b><span>{t("config.llm.temperatureDesc")}</span></div>
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                <input type="range" min="0" max="1" step="0.1" defaultValue="0.2" aria-label={t("config.llm.temperatureTitle")} style={{ accentColor: "var(--accent)", width: 160 }} />
-                <span className="mono">0,2</span>
-              </div>
-            </div>
-            <div className="set">
-              <div className="l"><b>{t("config.llm.maxTokensTitle")}</b><span>{t("config.llm.maxTokensDesc")}</span></div>
-              <span className="fld mono" style={{ minWidth: 120 }}>4096</span>
-            </div>
-            <div className="set">
-              <div className="l"><b>{t("config.llm.resourcesTitle")}</b><span className="mono">1 × A100 40 GB · uso de GPU 62%</span></div>
-              <div className="m" role="progressbar" aria-valuenow={62} aria-valuemin={0} aria-valuemax={100} aria-label={t("config.llm.resourcesTitle")}>
-                <i style={{ width: "62%" }} />
-              </div>
-            </div>
-            {LLM_SWITCHES.map((tog) => (
-              <div className="set" key={tog.id}>
-                <div className="l"><b>{t(tog.titleKey)}</b><span>{t(tog.descKey)}</span></div>
-                <Switch id={tog.id} label={t(tog.titleKey)} />
-              </div>
-            ))}
-            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-              <button type="button" className="btn sm">{t("config.llm.testConnection")}</button>
-              <button type="button" className="btn sm">{t("config.llm.viewLog")}</button>
-            </div>
-          </section>
-
-          <section className="card" id="politicas" aria-labelledby="h-pol">
-            <h2 id="h-pol" style={{ fontSize: 16 }}>{t("config.section.policy")}</h2>
-            <p className="mu" style={{ fontSize: 13, margin: "4px 0 8px" }}>{t("config.policy.subtitle")}</p>
-            <div className="scroll">
-              <div className="tr h" style={{ gridTemplateColumns: "130px 1.6fr 100px 110px", minWidth: 560 }}>
-                <span>{t("config.policy.headerSeverity")}</span>
-                <span>{t("config.policy.headerAction")}</span>
-                <span>{t("config.policy.headerSla")}</span>
-                <span>{t("config.policy.headerBlock")}</span>
-              </div>
-              {POLICIES.map((p) => (
-                <div className="tr" key={p.id} style={{ gridTemplateColumns: "130px 1.6fr 100px 110px", minWidth: 560 }}>
-                  <span><span className={`sev ${p.sev}`}>{t(`severity.${p.sevKey}`)}</span></span>
-                  <span>{t(p.actionKey)}</span>
-                  <span className="mono">{t(p.slaKey)}</span>
-                  <Switch id={p.id} label={t(p.actionKey)} />
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="card" id="integraciones" aria-labelledby="h-int">
-            <h2 id="h-int" style={{ fontSize: 16 }}>{t("config.section.integrations")}</h2>
-            <p className="mu" style={{ fontSize: 13, margin: "4px 0 14px" }}>{t("config.integrations.subtitle")}</p>
-            <div className="ig">
-              {INTEGRATIONS.map((i) => (
-                <div className="ic-card" key={i.name}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <b>{i.name}</b>
-                    <span className={`tag ${i.connected ? "t-ok" : ""}`}>
-                      {i.connected ? t("config.integrations.connected") : t("config.integrations.notConnected")}
-                    </span>
-                  </div>
-                  <span className={i.connected ? "mu mono" : "mu"} style={{ fontSize: 12 }}>{i.subtitle}</span>
-                  <button type="button" className="btn sm" style={{ alignSelf: "flex-start" }}>{t(i.ctaKey)}</button>
-                </div>
-              ))}
-            </div>
-          </section>
+      <section className="card" id="language" aria-labelledby="h-lang">
+        <h2 id="h-lang" style={{ fontSize: 16 }}>{t("config.section.language")}</h2>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 14px" }}>
+          {t("config.language.caption")}
+        </p>
+        <div className="seg" role="group" aria-label={t("config.language.label")}>
+          {(["en", "es"] as const).map((loc) => (
+            <button
+              key={loc}
+              type="button"
+              className={locale === loc ? "on" : ""}
+              aria-pressed={locale === loc}
+              onClick={() => setLocale(loc as Locale)}
+            >
+              {loc === "en" ? t("config.language.english") : t("config.language.spanish")}
+            </button>
+          ))}
         </div>
+      </section>
+
+      {selectedRepo ? (
+        <RepoConfigSections repositoryId={selectedRepo.id} />
+      ) : (
+        <section className="card">
+          <p className="mu" style={{ fontSize: 13 }}>{t("config.noRepo")}</p>
+        </section>
+      )}
+
+      <SystemSections />
+    </>
+  );
+}
+
+// ── per-repo editable sections ───────────────────────────────────────────────
+
+function RepoConfigSections({ repositoryId }: { repositoryId: string }) {
+  const { t } = useI18n();
+  const { status, data, error, reload } = useAsync<RepositoryConfiguration>(
+    () => settingsApi.getConfiguration(repositoryId),
+    [repositoryId],
+  );
+
+  if (status === "loading") {
+    return <section className="card"><div className="mu">{t("config.loading")}</div></section>;
+  }
+  if (status === "error") {
+    return (
+      <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
+        <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("config.loadError")}</h2>
+        <p className="mu" style={{ fontSize: 13 }}>{error.message}</p>
+        <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>
+          {t("common.retry")}
+        </button>
+      </section>
+    );
+  }
+  if (!data) return null;
+
+  return <RepoConfigForm initial={data} repositoryId={repositoryId} />;
+}
+
+function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfiguration; repositoryId: string }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState<RepositoryConfiguration>(initial);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Re-sync when the repo changes (new initial payload comes in)
+  useEffect(() => {
+    setDraft(initial);
+    setSaveState("idle");
+    setSaveError(null);
+  }, [initial]);
+
+  const dirty = useMemo(() => !shallowEqual(draft, initial), [draft, initial]);
+
+  const patch = useCallback(<K extends keyof RepositoryConfiguration>(key: K, value: RepositoryConfiguration[K]) => {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+    setSaveState("idle");
+  }, []);
+
+  const onSave = async () => {
+    const body: RepositoryConfigurationUpdate = {
+      scan_sast_enabled: draft.scan_sast_enabled,
+      scan_sca_enabled: draft.scan_sca_enabled,
+      scan_on_push: draft.scan_on_push,
+      scan_on_pr: draft.scan_on_pr,
+      severity_threshold: draft.severity_threshold,
+      exclusion_paths: draft.exclusion_paths,
+      excluded_rules: draft.excluded_rules,
+    };
+    setSaveState("saving");
+    setSaveError(null);
+    try {
+      const saved = await settingsApi.updateConfiguration(repositoryId, body);
+      setDraft(saved);
+      setSaveState("saved");
+    } catch (err) {
+      setSaveState("error");
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <>
+      <section className="card" id="engine" aria-labelledby="h-engine">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <h2 id="h-engine" style={{ fontSize: 16 }}>{t("config.section.engine")}</h2>
+          <SaveBar
+            dirty={dirty}
+            state={saveState}
+            error={saveError}
+            onSave={onSave}
+          />
+        </div>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.engine.subtitle")}</p>
+
+        <ToggleRow
+          label={t("config.engine.sastTitle")}
+          desc={t("config.engine.sastDesc")}
+          checked={draft.scan_sast_enabled}
+          onChange={(v) => patch("scan_sast_enabled", v)}
+        />
+        <ToggleRow
+          label={t("config.engine.scaTitle")}
+          desc={t("config.engine.scaDesc")}
+          checked={draft.scan_sca_enabled}
+          onChange={(v) => patch("scan_sca_enabled", v)}
+        />
+        <ToggleRow
+          label={t("config.engine.pushTitle")}
+          desc={t("config.engine.pushDesc")}
+          checked={draft.scan_on_push}
+          onChange={(v) => patch("scan_on_push", v)}
+        />
+        <ToggleRow
+          label={t("config.engine.prTitle")}
+          desc={t("config.engine.prDesc")}
+          checked={draft.scan_on_pr}
+          onChange={(v) => patch("scan_on_pr", v)}
+        />
+
+        <div style={{ borderTop: "1px solid var(--border)", marginTop: 14, paddingTop: 14 }}>
+          <b>{t("config.engine.excludedTitle")}</b>
+          <p className="mu" style={{ fontSize: 13, margin: "2px 0 10px" }}>{t("config.engine.excludedDesc")}</p>
+          <ExcludedPathsEditor
+            paths={draft.exclusion_paths}
+            onChange={(paths) => patch("exclusion_paths", paths)}
+          />
+        </div>
+      </section>
+
+      <section className="card" id="policy" aria-labelledby="h-policy">
+        <h2 id="h-policy" style={{ fontSize: 16 }}>{t("config.section.policy")}</h2>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 14px" }}>{t("config.policy.subtitle")}</p>
+
+        <div className="set">
+          <div className="l">
+            <b>{t("config.policy.severityTitle")}</b>
+            <span>{t("config.policy.severityDesc")}</span>
+          </div>
+          <div className="seg" role="group" aria-label={t("config.policy.severityTitle")}>
+            {SEVERITY_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={draft.severity_threshold === lvl ? "on" : ""}
+                aria-pressed={draft.severity_threshold === lvl}
+                onClick={() => patch("severity_threshold", lvl)}
+              >
+                {t(`severity.${lvl.toLowerCase()}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function ToggleRow({ label, desc, checked, onChange }:
+  { label: string; desc: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="set">
+      <div className="l">
+        <b>{label}</b>
+        <span>{desc}</span>
+      </div>
+      <button
+        type="button"
+        className="sw"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+      />
+    </div>
+  );
+}
+
+function ExcludedPathsEditor({ paths, onChange }: { paths: string[]; onChange: (v: string[]) => void }) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState("");
+
+  const add = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || paths.includes(trimmed)) return;
+    onChange([...paths, trimmed]);
+    setDraft("");
+  };
+
+  const remove = (path: string) => onChange(paths.filter((p) => p !== path));
+
+  return (
+    <>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+        {paths.length === 0 && (
+          <span className="mu" style={{ fontSize: 12 }}>—</span>
+        )}
+        {paths.map((p) => (
+          <span key={p} className="tag mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {p}
+            <button
+              type="button"
+              onClick={() => remove(p)}
+              aria-label={t("config.engine.removePath", { path: p })}
+              style={{
+                border: 0, background: "transparent", color: "var(--muted)",
+                cursor: "pointer", padding: 0, fontSize: 14, lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }}
+          placeholder={t("config.engine.pathPlaceholder")}
+          className="fld mono"
+          style={{ flex: "1 1 auto", minWidth: 160 }}
+          aria-label={t("config.engine.excludedTitle")}
+        />
+        <button type="button" className="btn sm" onClick={add} disabled={!draft.trim()}>
+          {t("config.engine.addPath")}
+        </button>
       </div>
     </>
   );
 }
 
-const ENGINE_TOGGLES: Toggle[] = [
-  { id: "sast", titleKey: "config.engine.sastTitle", descKey: "config.engine.sastDesc" },
-  { id: "sca",  titleKey: "config.engine.scaTitle",  descKey: "config.engine.scaDesc" },
-  { id: "push", titleKey: "config.engine.pushTitle", descKey: "config.engine.pushDesc" },
-  { id: "pr",   titleKey: "config.engine.prTitle",   descKey: "config.engine.prDesc" },
-];
+function SaveBar({ dirty, state, error, onSave }:
+  { dirty: boolean; state: SaveState; error: string | null; onSave: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      {state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
+      {state === "error" && (
+        <span style={{ color: "#FF8CA0", fontSize: 12 }} title={error ?? ""}>
+          {t("config.saveError")}
+        </span>
+      )}
+      <button
+        type="button"
+        className="btn pri"
+        onClick={onSave}
+        disabled={!dirty || state === "saving"}
+      >
+        {state === "saving" ? t("config.saving") : t("config.save")}
+      </button>
+    </div>
+  );
+}
 
-const LLM_SWITCHES: Toggle[] = [
-  { id: "syntaxGate", titleKey: "config.llm.requireSyntaxTitle", descKey: "config.llm.requireSyntaxDesc" },
-  { id: "testGate",   titleKey: "config.llm.runTestsTitle",      descKey: "config.llm.runTestsDesc" },
-  { id: "airgap",     titleKey: "config.llm.blockInternetTitle", descKey: "config.llm.blockInternetDesc" },
-];
+// ── read-only system sections ────────────────────────────────────────────────
 
-const POLICIES = [
-  { id: "blockCritical", sev: "crit", sevKey: "critical", actionKey: "config.policy.actionCrit", slaKey: "config.policy.slaCrit" },
-  { id: "blockHigh",     sev: "high", sevKey: "high",     actionKey: "config.policy.actionHigh", slaKey: "config.policy.slaHigh" },
-  { id: "blockMedium",   sev: "med",  sevKey: "medium",   actionKey: "config.policy.actionMed",  slaKey: "config.policy.slaMed" },
-  { id: "blockLow",      sev: "low",  sevKey: "low",      actionKey: "config.policy.actionLow",  slaKey: "config.policy.slaLow" },
-];
+function SystemSections() {
+  const { t } = useI18n();
+  const { status, data } = useAsync<SystemRuntime>(() => settingsApi.getSystemRuntime(), []);
 
-const INTEGRATIONS = [
-  { name: "GitHub",         connected: true,  subtitle: "lumen-health · 1 repositorio", ctaKey: "config.integrations.manage" },
-  { name: "GitHub Actions", connected: true,  subtitle: "runner-01 · v0.9.2 · en línea", ctaKey: "config.integrations.viewRunners" },
-  { name: "Slack",          connected: true,  subtitle: "#seguridad · críticos y altos", ctaKey: "config.integrations.manage" },
-  { name: "GitLab",         connected: false, subtitle: "Repos y pipelines de GitLab CI.", ctaKey: "config.integrations.connect" },
-  { name: "Jira",           connected: false, subtitle: "Crear tickets por hallazgo.", ctaKey: "config.integrations.connect" },
-  { name: "Webhooks",       connected: true,  subtitle: "https://hooks.lumen.internal/sec", ctaKey: "config.integrations.addWebhook" },
-];
+  if (status !== "ok" || !data) return null;
+
+  const host = (() => {
+    try { return new URL(data.gitlab_url).host; } catch { return data.gitlab_url; }
+  })();
+
+  return (
+    <>
+      <section className="card" id="llm" aria-labelledby="h-llm">
+        <h2 id="h-llm" style={{ fontSize: 16 }}>{t("config.section.llm")}</h2>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.llm.readOnly")}</p>
+        <ReadonlyRow label={t("config.llm.endpointTitle")} value={data.llm_endpoint} />
+        <ReadonlyRow label={t("config.llm.modelTitle")} value={data.llm_model} />
+        <ReadonlyRow label={t("config.llm.temperatureTitle")} value={data.llm_temperature.toString()} />
+        <ReadonlyRow label={t("config.llm.ctxTitle")} value={`${data.llm_num_ctx} tokens`} />
+        <ReadonlyRow label={t("config.llm.seedTitle")} value={data.llm_seed.toString()} />
+      </section>
+
+      <section className="card" id="rfval02" aria-labelledby="h-rfval02">
+        <h2 id="h-rfval02" style={{ fontSize: 16 }}>RF-VAL-02</h2>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.policy.autoPublishDesc")}</p>
+        <ReadonlyRow label={t("config.policy.autoPublishTitle")} value={data.auto_publish_threshold.toFixed(2)} />
+      </section>
+
+      <section className="card" id="integrations" aria-labelledby="h-int">
+        <h2 id="h-int" style={{ fontSize: 16 }}>{t("config.section.integrations")}</h2>
+        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.integrations.subtitle")}</p>
+        <div className="set">
+          <div className="l">
+            <b>{t("config.integrations.gitlab")}</b>
+            <span>{data.gitlab_url
+              ? t("config.integrations.gitlabConnectedTo", { host })
+              : t("config.integrations.gitlabNotConnected")}
+            </span>
+          </div>
+          <span className={`tag ${data.gitlab_url ? "t-ok" : ""}`}>
+            {data.gitlab_url ? t("config.integrations.gitlabConnectedTo", { host })
+              : t("config.integrations.gitlabNotConnected")}
+          </span>
+        </div>
+      </section>
+    </>
+  );
+}
+
+function ReadonlyRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="set">
+      <div className="l"><b>{label}</b></div>
+      <span className="fld mono" style={{ minWidth: 140 }}>{value}</span>
+    </div>
+  );
+}
+
+// ── utils ────────────────────────────────────────────────────────────────────
+
+function shallowEqual(a: RepositoryConfiguration, b: RepositoryConfiguration): boolean {
+  if (a.scan_sast_enabled !== b.scan_sast_enabled) return false;
+  if (a.scan_sca_enabled !== b.scan_sca_enabled) return false;
+  if (a.scan_on_push !== b.scan_on_push) return false;
+  if (a.scan_on_pr !== b.scan_on_pr) return false;
+  if (a.severity_threshold !== b.severity_threshold) return false;
+  if (!arrayEqual(a.exclusion_paths, b.exclusion_paths)) return false;
+  if (!arrayEqual(a.excluded_rules, b.excluded_rules)) return false;
+  return true;
+}
+
+function arrayEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}

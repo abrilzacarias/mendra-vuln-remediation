@@ -9,7 +9,10 @@ import type {
   PatchDetail,
   PullRequestDetail,
   PullRequestSummary,
+  RepositoryConfiguration,
+  RepositoryConfigurationUpdate,
   SastCategoriesResponse,
+  SystemRuntime,
 } from "./types";
 
 export const dashboardApi = {
@@ -68,6 +71,14 @@ export const pullRequestsApi = {
 export const metricsApi = {
   get: (period: "4w" | "12w" | "6mo" = "12w") =>
     api.get<MetricsResponse>(`/api/v1/metrics?period=${period}`),
+};
+
+export const settingsApi = {
+  getConfiguration: (repositoryId: string) =>
+    api.get<RepositoryConfiguration>(`/api/v1/repositories/${repositoryId}/configuration`),
+  updateConfiguration: (repositoryId: string, patch: RepositoryConfigurationUpdate) =>
+    api.put<RepositoryConfiguration>(`/api/v1/repositories/${repositoryId}/configuration`, patch),
+  getSystemRuntime: () => api.get<SystemRuntime>("/api/v1/system/runtime"),
 };
 
 export const repositoriesApi = {

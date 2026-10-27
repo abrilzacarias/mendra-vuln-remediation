@@ -46,10 +46,6 @@ export function FindingsScaPage() {
           <h1 style={{ marginTop: 2 }}>{t("findings.sca.title")}</h1>
           <div className="mu" style={{ fontSize: 13, marginTop: 2 }}>{t("findings.sca.subtitle")}</div>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <button type="button" className="btn">{t("findings.sca.exportSbom")}</button>
-          <button type="button" className="btn">{t("findings.sca.generatePrs")}</button>
-        </div>
       </div>
 
       <section aria-label="Filters" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>

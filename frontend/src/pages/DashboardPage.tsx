@@ -80,10 +80,7 @@ function DashboardView({ data }: { data: DashboardSummary }) {
           <h1>{t("dashboard.title")}</h1>
           <LastScanLine last={data.last_scan} />
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <Link className="btn" to="/metricas">{t("dashboard.viewMetrics")}</Link>
-          <button type="button" className="btn pri">{t("dashboard.scanNow")}</button>
-        </div>
+        <Link className="btn" to="/metricas">{t("dashboard.viewMetrics")}</Link>
       </div>
 
       <section aria-label={t("dashboard.title")} className="grid"

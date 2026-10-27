@@ -66,7 +66,12 @@ def scan_repository_task(
     tmpdir = tempfile.mkdtemp(prefix="mendra_scan_")
     try:
         _clone(repo_url, tmpdir, commit_sha, repository_id=repository_id)
-        results = _run_engines_parallel(tmpdir)
+        with get_session() as session:
+            repo = session.get(Repository, repository_id)
+            config = repo.configuration if repo else None
+            sast_enabled = config.scan_sast_enabled if config else True
+            sca_enabled = config.scan_sca_enabled if config else True
+        results = _run_engines_parallel(tmpdir, sast_enabled=sast_enabled, sca_enabled=sca_enabled)
         counts = _persist_all(scan_run_id, repository_id, results, repo_path=tmpdir)
 
         patch_counts = _remediate_findings(scan_run_id, repository_id, tmpdir)
@@ -107,16 +112,30 @@ def scan_repository_task(
 # ── engine fan-out ───────────────────────────────────────────────────────────
 
 
-def _run_engines_parallel(path: str) -> dict[str, Any]:
-    """Run Semgrep, Trivy and Gitleaks concurrently. An engine failure does not abort the others."""
-    tasks = {
-        "semgrep": lambda: semgrep_engine.run_semgrep(path),
-        "trivy": lambda: trivy_engine.run_trivy(path),
+def _run_engines_parallel(
+    path: str,
+    sast_enabled: bool = True,
+    sca_enabled: bool = True,
+) -> dict[str, Any]:
+    """Run Semgrep, Trivy and Gitleaks concurrently. An engine failure does not abort the others.
+
+    Settings UI exposes two toggles: SAST (Semgrep + Gitleaks, both code-level) and
+    SCA (Trivy, dependencies). A disabled engine returns the engine's empty shape so
+    downstream `_persist_all` keeps working without special casing."""
+    tasks: dict[str, Any] = {}
+    if sast_enabled:
+        tasks["semgrep"] = lambda: semgrep_engine.run_semgrep(path)
         # Classify current (patchable) vs history-only (needs rotation, not a patch)
-        "gitleaks": lambda: gitleaks_engine.classify_history_only(path),
-    }
+        tasks["gitleaks"] = lambda: gitleaks_engine.classify_history_only(path)
+    if sca_enabled:
+        tasks["trivy"] = lambda: trivy_engine.run_trivy(path)
+
     results: dict[str, Any] = {"semgrep": [], "trivy": {}, "gitleaks": []}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    if not tasks:
+        log.info("engines.all_disabled")
+        return results
+
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
         futures = {pool.submit(fn): name for name, fn in tasks.items()}
         for fut, name in futures.items():
             try:
