@@ -16,16 +16,20 @@ finding, and we don't want to block every patch on that.
 from __future__ import annotations
 
 import ast
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
 
-from app.models.finding import Finding
+from app.models.finding import Finding, FindingEngine
 from app.remediation.context import apply_patch
 
 log = structlog.get_logger()
@@ -71,9 +75,10 @@ def validate_patch(
         except Exception as exc:
             return ValidationResult(compiles=False, tests_pass=None, error=f"write failed: {exc}")
 
-        # SCA manifests — treat as always compilable; tests don't apply to a version bump
-        if language in ("pip", "npm", "yarn", "maven", "composer", "cargo", "gomod"):
-            return ValidationResult(compiles=True, tests_pass=None)
+        # SCA manifests: parse with the format's own grammar; tests don't apply to a version bump
+        if finding.engine == FindingEngine.trivy:
+            compiles, err = _check_manifest(target)
+            return ValidationResult(compiles=compiles, tests_pass=None, error=err)
 
         compiles, compile_err = _check_compiles(target, language)
         # Three-valued: False = toolchain rejected the file (discard), None =
@@ -179,6 +184,61 @@ def _check_typescript(file_path: Path) -> tuple[bool | None, str | None]:
         return None, "toolchain not available: esbuild"
     except Exception as exc:
         return False, f"esbuild check failed: {exc}"
+
+
+# ── manifest check (SCA) ────────────────────────────────────────────────────
+
+
+_TOML_MANIFESTS = {"Pipfile", "poetry.lock", "uv.lock", "Cargo.lock"}
+_JSON_MANIFESTS = {"composer.lock"}
+
+# PEP 508 requirement, reduced to what a pinned requirements file contains:
+# name[extras] (version clauses | @ url) ; markers. `packaging` is not a
+# declared dependency, so the grammar lives here.
+_VERSION_CLAUSE = r"(?:===|==|~=|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
+_REQUIREMENT = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    r"(?:\s*\[\s*[A-Za-z0-9._-]+(?:\s*,\s*[A-Za-z0-9._-]+)*\s*\])?"
+    rf"(?:\s*(?:\(\s*{_VERSION_CLAUSE}(?:\s*,\s*{_VERSION_CLAUSE})*\s*\)"
+    rf"|{_VERSION_CLAUSE}(?:\s*,\s*{_VERSION_CLAUSE})*"
+    r"|@\s*\S+))?"
+    r"\s*(?:;.*)?$"
+)
+
+
+def _check_manifest(file_path: Path) -> tuple[bool | None, str | None]:
+    """Return (well_formed, error). `None` = no parser for this manifest format."""
+    name = file_path.name
+    try:
+        source = file_path.read_text(encoding="utf-8")
+        if file_path.suffix == ".toml" or name in _TOML_MANIFESTS:
+            tomllib.loads(source)
+        elif file_path.suffix == ".json" or name in _JSON_MANIFESTS:
+            json.loads(source)
+        elif file_path.suffix == ".xml":
+            ET.fromstring(source)
+        elif file_path.suffix in (".txt", ".in"):
+            return _check_requirements(source)
+        else:
+            log.info("validator.skipped_unknown_manifest", file=name)
+            return None, f"no manifest parser for '{name}'"
+    except (tomllib.TOMLDecodeError, json.JSONDecodeError, ET.ParseError, UnicodeDecodeError) as exc:
+        return False, f"malformed manifest {name}: {exc}"
+    return True, None
+
+
+def _check_requirements(source: str) -> tuple[bool, str | None]:
+    logical = source.replace("\\\r\n", " ").replace("\\\n", " ")
+    for lineno, line in enumerate(logical.splitlines(), start=1):
+        text = re.sub(r"(^|\s)#.*$", "", line).strip()
+        # Option lines (-r, -e, --index-url, ...) and local/URL requirements
+        # are not version pins; the bumper never writes them.
+        if not text or text.startswith(("-", ".", "/")) or "://" in text.split(";")[0].split("@")[0]:
+            continue
+        text = re.sub(r"\s--hash[=\s]\S+", "", text).strip()
+        if not _REQUIREMENT.match(text):
+            return False, f"malformed requirement at line {lineno}: {line.strip()[:200]}"
+    return True, None
 
 
 # ── test run (best-effort) ──────────────────────────────────────────────────

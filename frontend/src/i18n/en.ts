@@ -216,6 +216,7 @@ export const en = {
       diffUnavailable: "Diff unavailable",
       diffUnavailableHint: "This patch was generated before Mendra started snapshotting the original fragment.",
       residualRisk: "Residual risk",
+      discardReason: "Why it was discarded",
     },
   },
 

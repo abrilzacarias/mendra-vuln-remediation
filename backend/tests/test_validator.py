@@ -34,13 +34,51 @@ def test_syntactically_broken_patch_fails_compile(tmp_path):
     assert "SyntaxError" in (result.error or "")
 
 
-def test_sca_language_is_treated_as_always_compilable(tmp_path):
+def test_sca_bump_in_requirements_is_parsed(tmp_path):
     (tmp_path / "requirements.txt").write_text("Flask==0.12.2\n")
     fixed = "Flask==2.0.0\n"
     f = _f("requirements.txt", language="pip", engine="trivy")
     result = validate_patch(f, fixed, tmp_path)
     assert result.compiles is True
     assert result.tests_pass is None
+
+
+@pytest.mark.parametrize("fixed", [
+    "Flask==2.0.0 ; python_version >= '3.8'\n",
+    "Flask[async]>=2.0,<3  # pinned for CVE\n",
+    "Flask @ https://example.invalid/flask-2.0.0.tar.gz\n",
+    "Flask==2.0.0 --hash=sha256:abc123\n",
+])
+def test_valid_requirement_forms_pass(tmp_path, fixed):
+    (tmp_path / "requirements.txt").write_text("-r base.txt\nFlask==0.12.2\n")
+    f = _f("requirements.txt", language="pip", start_line=2, end_line=2, engine="trivy")
+    assert validate_patch(f, fixed, tmp_path, unit_start_line=2, unit_end_line=2).compiles is True
+
+
+@pytest.mark.parametrize("fixed", ["Flask=2.0.0\n", "Flask==\n", "Flask 2.0.0\n"])
+def test_malformed_requirement_fails(tmp_path, fixed):
+    """The SCA bump used to be accepted unread, which made SCA syntactic
+    validity 100% by construction."""
+    (tmp_path / "requirements.txt").write_text("Flask==0.12.2\n")
+    f = _f("requirements.txt", language="pip", engine="trivy")
+    result = validate_patch(f, fixed, tmp_path)
+    assert result.compiles is False
+    assert "line 1" in result.error
+
+
+def test_malformed_toml_manifest_fails(tmp_path):
+    (tmp_path / "Pipfile").write_text('[packages]\nflask = "==0.12.2"\n')
+    f = _f("Pipfile", language="pipenv", start_line=2, end_line=2, engine="trivy")
+    result = validate_patch(f, 'flask = "==2.0.0\n', tmp_path, unit_start_line=2, unit_end_line=2)
+    assert result.compiles is False
+
+
+def test_manifest_without_parser_is_unverified(tmp_path):
+    (tmp_path / "go.mod").write_text("module x\n\nrequire golang.org/x/net v0.1.0\n")
+    f = _f("go.mod", language="gomod", start_line=3, end_line=3, engine="trivy")
+    result = validate_patch(f, "require golang.org/x/net v0.23.0\n", tmp_path,
+                            unit_start_line=3, unit_end_line=3)
+    assert result.compiles is None
 
 
 def test_unknown_language_returns_none_not_true(tmp_path):

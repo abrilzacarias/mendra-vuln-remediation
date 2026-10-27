@@ -211,6 +211,7 @@ export const es: Dictionary = {
       diffUnavailableHint:
         "Este parche se generó antes de que Mendra guardara el fragmento original.",
       residualRisk: "Riesgo residual",
+      discardReason: "Motivo del descarte",
     },
   },
 

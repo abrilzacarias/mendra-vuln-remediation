@@ -1,7 +1,14 @@
 """Tests for RF-VAL-02 (decision matrix)."""
 
 from app.models.repository import Configuration
-from app.remediation.decision import DEFAULT_AUTO_CONFIDENCE, Decision, decide
+from app.remediation.decision import (
+    DEFAULT_AUTO_CONFIDENCE,
+    DEFAULT_MIN_CONFIDENCE,
+    WEAK_CONFIDENCE,
+    WEAK_TESTS,
+    Decision,
+    decide,
+)
 from app.remediation.regression import RegressionResult
 from app.remediation.validator import ValidationResult
 
@@ -34,30 +41,49 @@ def test_diff_out_of_scope_is_discard():
     assert r.decision == Decision.discard
 
 
-# ── test failure → human review (not discard) ────────────────────────────
+def test_rule_not_evaluated_does_not_block():
+    """Oracle condition: no originating rule, rule_cleared=None."""
+    r = decide(0.99, _ok_validation(), RegressionResult(rule_cleared=None, diff_in_scope=True))
+    assert r.decision == Decision.publish
 
 
-def test_test_fail_goes_to_human_review():
+# ── weak signals → publish_draft ──────────────────────────────────────────
+
+
+def test_test_fail_goes_to_draft_with_tests_as_weak_signal():
     r = decide(0.99, _ok_validation(tests_pass=False), _ok_regression())
-    assert r.decision == Decision.human_review
+    assert r.decision == Decision.publish_draft
+    assert r.weak_signal == WEAK_TESTS
+    assert r.confidence == 0.99
 
 
-# ── confidence modulates destination, never bypasses gates ────────────────
-
-
-def test_high_confidence_with_passing_gates_is_auto_publish():
-    r = decide(0.90, _ok_validation(), _ok_regression())
-    assert r.decision == Decision.auto_publish
-
-
-def test_medium_confidence_with_passing_gates_is_human_review():
+def test_medium_confidence_goes_to_draft_with_confidence_as_weak_signal():
     r = decide(0.70, _ok_validation(), _ok_regression())
-    assert r.decision == Decision.human_review
+    assert r.decision == Decision.publish_draft
+    assert r.weak_signal == WEAK_CONFIDENCE
+
+
+def test_high_confidence_with_passing_gates_is_publish():
+    r = decide(0.90, _ok_validation(), _ok_regression())
+    assert r.decision == Decision.publish
+    assert r.weak_signal is None
+
+
+# ── minimum confidence is a floor for every MR, draft included ────────────
 
 
 def test_very_low_confidence_is_discard_even_with_passing_gates():
     r = decide(0.30, _ok_validation(), _ok_regression())
     assert r.decision == Decision.discard
+
+
+def test_low_confidence_with_failing_test_is_discard_not_draft():
+    r = decide(0.30, _ok_validation(tests_pass=False), _ok_regression())
+    assert r.decision == Decision.discard
+
+
+def test_minimum_threshold_is_inclusive():
+    assert decide(DEFAULT_MIN_CONFIDENCE, _ok_validation(), _ok_regression()).decision == Decision.publish_draft
 
 
 # ── per-repo threshold override ──────────────────────────────────────────
@@ -68,33 +94,26 @@ def test_per_repo_threshold_overrides_default():
         severity_threshold="LOW", confidence_threshold=0.95,
         exclusion_paths=[], excluded_rules=[],
     )
-    # 0.90 would normally auto-publish; the stricter 0.95 threshold demotes it
     r = decide(0.90, _ok_validation(), _ok_regression(), config=cfg)
-    assert r.decision == Decision.human_review
+    assert r.decision == Decision.publish_draft
 
 
 def test_default_threshold_when_no_config():
     r = decide(DEFAULT_AUTO_CONFIDENCE + 0.01, _ok_validation(), _ok_regression())
-    assert r.decision == Decision.auto_publish
+    assert r.decision == Decision.publish
 
 
 def test_null_config_threshold_falls_back_to_canonical_default():
     """Regression: previously `Configuration.confidence_threshold` had a
-    silent default of 0.7, which shadowed the canonical thesis value of 0.85.
-    After the fix the column is nullable and `None` falls back explicitly."""
+    silent default of 0.7, which shadowed the canonical thesis value of 0.85."""
     cfg = Configuration(
         severity_threshold="LOW", confidence_threshold=None,
         exclusion_paths=[], excluded_rules=[],
     )
-    # 0.80 is above the WRONG default (0.7) but BELOW the canonical 0.85.
-    # Confirms the fallback resolved to 0.85, not 0.7.
     r = decide(0.80, _ok_validation(), _ok_regression(), config=cfg)
-    assert r.decision == Decision.human_review
+    assert r.decision == Decision.publish_draft
     r = decide(DEFAULT_AUTO_CONFIDENCE + 0.01, _ok_validation(), _ok_regression(), config=cfg)
-    assert r.decision == Decision.auto_publish
-
-
-# ── reasons are populated ─────────────────────────────────────────────────
+    assert r.decision == Decision.publish
 
 
 def test_result_includes_reason_strings():

@@ -40,13 +40,23 @@ class Patch:
     # analysis of "how close to the context window did we actually push?").
     # None when the field wasn't present (older Ollama, abstention path).
     prompt_tokens: int | None = None
+    # Set when can_fix=false was forced by the pipeline rather than chosen by
+    # the model (TIMEOUT / ERROR / CONTEXT_OVERFLOW / MALFORMED). Production
+    # treats all of them as abstentions; Chapter VI must not count them as one.
+    failure: str | None = None
 
     @classmethod
-    def abstention(cls, reason: str, cwe: str = "") -> "Patch":
+    def abstention(cls, reason: str, cwe: str = "", failure: str | None = None) -> "Patch":
         return cls(
             can_fix=False, cwe=cwe, explanation="", fixed_code="",
-            change_summary="", confidence=0.0, residual_risk=reason,
+            change_summary="", confidence=0.0, residual_risk=reason, failure=failure,
         )
+
+
+TIMEOUT = "timeout"
+ERROR = "error"
+CONTEXT_OVERFLOW = "context_overflow"
+MALFORMED = "malformed"
 
 
 @dataclass
@@ -94,7 +104,10 @@ def propose_patch(
         )
     except Exception as exc:
         log.error("llm.call_failed", error=str(exc))
-        return Patch.abstention(f"LLM call failed: {exc}", cwe=finding.cwe_id or "")
+        return Patch.abstention(
+            f"LLM call failed: {exc}", cwe=finding.cwe_id or "",
+            failure=TIMEOUT if isinstance(exc, httpx.TimeoutException) else ERROR,
+        )
 
     # RF-LLM-01 context-overflow guards. Ollama truncates silently when the
     # prompt doesn't fit num_ctx — the model would produce a plausible-looking
@@ -135,7 +148,7 @@ def _detect_overflow(
         )
         return Patch.abstention(
             "Response was truncated (hit length limit) — context overflow",
-            cwe=cwe,
+            cwe=cwe, failure=CONTEXT_OVERFLOW,
         )
 
     num_ctx = (options_override or {}).get("num_ctx") or settings.llm_num_ctx
@@ -149,7 +162,7 @@ def _detect_overflow(
         return Patch.abstention(
             f"Prompt exceeded context window ({result.prompt_eval_count}/{num_ctx} tokens, "
             f"≥ {_OVERFLOW_THRESHOLD:.0%} threshold)",
-            cwe=cwe,
+            cwe=cwe, failure=CONTEXT_OVERFLOW,
         )
     return None
 
@@ -243,36 +256,36 @@ _REQUIRED_KEYS = {
 
 def _parse_response(raw: str, expected_cwe: str) -> Patch:
     if not raw or not raw.strip():
-        return Patch.abstention("Empty response from model", cwe=expected_cwe)
+        return Patch.abstention("Empty response from model", cwe=expected_cwe, failure=MALFORMED)
 
     try:
         obj = json.loads(raw)
     except json.JSONDecodeError as exc:
-        return Patch.abstention(f"Non-JSON response: {exc}", cwe=expected_cwe)
+        return Patch.abstention(f"Non-JSON response: {exc}", cwe=expected_cwe, failure=MALFORMED)
 
     if not isinstance(obj, dict):
-        return Patch.abstention("Response was not a JSON object", cwe=expected_cwe)
+        return Patch.abstention("Response was not a JSON object", cwe=expected_cwe, failure=MALFORMED)
 
     missing = _REQUIRED_KEYS - obj.keys()
     if missing:
-        return Patch.abstention(f"Missing keys: {sorted(missing)}", cwe=expected_cwe)
+        return Patch.abstention(f"Missing keys: {sorted(missing)}", cwe=expected_cwe, failure=MALFORMED)
 
     if not isinstance(obj["can_fix"], bool):
-        return Patch.abstention("can_fix must be a boolean", cwe=expected_cwe)
+        return Patch.abstention("can_fix must be a boolean", cwe=expected_cwe, failure=MALFORMED)
 
     try:
         confidence = float(obj["confidence"])
     except (TypeError, ValueError):
-        return Patch.abstention("confidence must be a number", cwe=expected_cwe)
+        return Patch.abstention("confidence must be a number", cwe=expected_cwe, failure=MALFORMED)
     if not 0.0 <= confidence <= 1.0:
         return Patch.abstention(
-            f"confidence {confidence} outside [0.0, 1.0]", cwe=expected_cwe
+            f"confidence {confidence} outside [0.0, 1.0]", cwe=expected_cwe, failure=MALFORMED
         )
 
     # RF-LLM-01 invariant: can_fix=true requires non-empty fixed_code
     if obj["can_fix"] and not str(obj["fixed_code"]).strip():
         return Patch.abstention(
-            "can_fix=true but fixed_code is empty", cwe=expected_cwe
+            "can_fix=true but fixed_code is empty", cwe=expected_cwe, failure=MALFORMED
         )
 
     # Safety net for the redaction scheme (app/remediation/redact.py): if the
@@ -283,7 +296,7 @@ def _parse_response(raw: str, expected_cwe: str) -> Patch:
         return Patch.abstention(
             "Model echoed the <REDACTED:…> placeholder; fix did not actually "
             "replace the exposed secret with an env-var read",
-            cwe=expected_cwe,
+            cwe=expected_cwe, failure=MALFORMED,
         )
 
     return Patch(

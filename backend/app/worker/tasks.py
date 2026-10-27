@@ -10,7 +10,7 @@ import structlog
 
 from app.core.config import settings
 from app.core.database import get_session
-from app.core.telemetry import log_event
+from app.core.telemetry import discard_reason, log_event
 from app.engines import gitleaks as gitleaks_engine
 from app.engines import semgrep as semgrep_engine
 from app.engines import trivy as trivy_engine
@@ -21,7 +21,7 @@ from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
 from app.remediation.context import ContextTooLarge, apply_patch, extract_target_unit
-from app.remediation.decision import Decision, decide
+from app.remediation.decision import WEAK_TESTS, Decision, decide
 from app.remediation.gate import filter_findings
 from app.remediation.llm import propose_patch
 from app.remediation.regression import check_regression
@@ -507,7 +507,7 @@ def _save_duplicate(finding: Finding, previous_patch_id: str) -> None:
 
 def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
     """For each Patch in state=proposed, run VAL-01 + GATE-02 and apply VAL-02."""
-    counts = {"validated": 0, "human_review": 0, "discarded": 0}
+    counts = {"publish": 0, "publish_draft": 0, "discarded": 0}
 
     with get_session() as session:
         sr = session.get(ScanRun, scan_run_id)
@@ -540,12 +540,10 @@ def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
 
         _apply_decision(patch_id, validation, regression, decision)
 
-        if decision.decision == Decision.auto_publish:
-            counts["validated"] += 1
-        elif decision.decision == Decision.human_review:
-            counts["human_review"] += 1
-        else:
+        if decision.decision == Decision.discard:
             counts["discarded"] += 1
+        else:
+            counts[decision.decision.value] += 1
 
     return counts
 
@@ -562,21 +560,18 @@ def _apply_decision(patch_id: str, validation, regression, decision_result) -> N
         p.gate02_diff_in_scope = regression.diff_in_scope
         p.gate02_out_of_scope_paths = regression.out_of_scope_paths or []
 
-        if decision_result.decision == Decision.auto_publish:
-            # Transient: the publisher task will promote this to `published` (or
-            # fall back to `needs_review` if opening the MR fails) within the
-            # same scan run — see _publish_patches_as_prs.
-            p.state = PatchState.validated
-        elif decision_result.decision == Decision.human_review:
-            # RF-VAL-02 human-review path: the reviewer transitions this via
-            # POST /api/v1/patches/{id}/{publish,discard}.
-            p.state = PatchState.needs_review
-        else:
+        if decision_result.decision == Decision.discard:
             p.state = PatchState.rejected
+        else:
+            # Transient for both publish and publish_draft: the publisher task
+            # promotes this to `published` (or falls back to `needs_review` if
+            # opening the MR fails) within the same scan run.
+            p.state = PatchState.validated
 
         log_event(session, "patch", patch_id, "decision_resolved", {
             "decision": decision_result.decision.value,
             "reasons": decision_result.reasons,
+            "weak_signal": decision_result.weak_signal,
             "val01_compiles": validation.compiles,
             "val01_tests_pass": validation.tests_pass,
             "gate02_rule_cleared": regression.rule_cleared,
@@ -595,9 +590,10 @@ def _publish_patches_as_prs(
     mr_context: dict | None,
     repo_path: str,
 ) -> dict[str, int]:
-    """Open a GitLab MR per logical group of auto_publish-ed Patches:
+    """Open a GitLab MR per logical group of publish / publish_draft Patches:
     - SCA (Trivy) patches are grouped by manifest file (Dependabot-style),
-      one MR per manifest with all bumps combined.
+      one MR per manifest with all bumps combined; drafts get their own MR so
+      a weak bump never drags a confident one into Draft.
     - SAST / secret patches each get their own MR (they are semantically distinct)."""
     counts = {"opened": 0, "skipped": 0, "failed": 0}
 
@@ -610,7 +606,7 @@ def _publish_patches_as_prs(
     project_id = mr_context["gitlab_project_id"]
     client = GitLabClient()
 
-    sca_by_file: dict[str, list[dict]] = {}
+    sca_by_file: dict[tuple[str, bool], list[dict]] = {}
     individual: list[dict] = []
     base_branch: str = ""
 
@@ -628,11 +624,15 @@ def _publish_patches_as_prs(
                     .filter_by(entity_type="patch", entity_id=p.id, event_type="decision_resolved")
                     .order_by(EventLog.created_at.desc()).first()
                 )
-                if not event_decision or event_decision.payload.get("decision") != "auto_publish":
+                payload = event_decision.payload if event_decision else {}
+                if payload.get("decision") not in (Decision.publish.value, Decision.publish_draft.value):
                     continue
 
                 raw = f.raw_output or {}
                 candidate = {
+                    "draft": payload["decision"] == Decision.publish_draft.value,
+                    "weak_signal": payload.get("weak_signal"),
+                    "confidence": p.confidence,
                     "patch_id": p.id,
                     "file_path": f.file_path,
                     "fixed_code": p.fixed_code,
@@ -647,13 +647,13 @@ def _publish_patches_as_prs(
                     "fixed_version": raw.get("FixedVersion", ""),
                 }
                 if f.engine == FindingEngine.trivy:
-                    sca_by_file.setdefault(f.file_path, []).append(candidate)
+                    sca_by_file.setdefault((f.file_path, candidate["draft"]), []).append(candidate)
                 else:
                     individual.append(candidate)
         session.expunge_all()
 
     # SCA batches — one MR per manifest
-    for file_path, batch in sca_by_file.items():
+    for (file_path, _), batch in sca_by_file.items():
         try:
             mr_iid = _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_path)
             for c in batch:
@@ -719,7 +719,9 @@ def _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_p
         "by Mendra's deterministic gates (compile check, originating-rule re-run, diff-scope check). "
         "Human review is recommended before merging — version bumps can introduce breaking changes.",
     ]
-    description = "\n".join(body_lines)
+    # Batches are homogeneous in draft-ness (see _publish_patches_as_prs).
+    draft = bool(batch[0].get("draft"))
+    description = "\n".join(([_draft_notice(batch[0])] if draft else []) + body_lines)
 
     client.create_commit_on_new_branch(
         project_id=project_id,
@@ -733,8 +735,9 @@ def _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_p
         project_id=project_id,
         source_branch=branch_name,
         target_branch=base_branch,
-        title=f"[Mendra] Bump {len(batch)} vulnerable deps in {file_path}",
+        title=_mr_title(f"[Mendra] Bump {len(batch)} vulnerable deps in {file_path}", draft),
         description=description,
+        labels=[DRAFT_LABEL] if draft else None,
     )
     return mr.get("iid")
 
@@ -753,14 +756,38 @@ def _publish_individual_patch(client, project_id, base_branch, c, repo_path) -> 
         file_path=c["file_path"],
         file_content=spliced,
     )
+    draft = bool(c.get("draft"))
+    description = _mr_description(c["explanation"], c["patch_id"])
     mr = client.open_merge_request(
         project_id=project_id,
         source_branch=branch_name,
         target_branch=base_branch,
-        title=f"[Mendra] {c['change_summary'] or 'security fix'}",
-        description=_mr_description(c["explanation"], c["patch_id"]),
+        title=_mr_title(f"[Mendra] {c['change_summary'] or 'security fix'}", draft),
+        description=f"{_draft_notice(c)}\n\n{description}" if draft else description,
+        labels=[DRAFT_LABEL] if draft else None,
     )
     return mr.get("iid")
+
+
+DRAFT_LABEL = "mendra::baja-confianza"
+
+
+def _mr_title(title: str, draft: bool) -> str:
+    # GitLab marks an MR as Draft from this exact title prefix.
+    return f"Draft: {title}" if draft else title
+
+
+def _draft_notice(c: dict) -> str:
+    confidence = c.get("confidence")
+    conf = f"{confidence:.2f}" if confidence is not None else "desconocida"
+    if c.get("weak_signal") == WEAK_TESTS:
+        why = f"el test asociado falla después de aplicar el parche (confianza del modelo: {conf})"
+    else:
+        why = f"la confianza del modelo ({conf}) quedó por debajo del umbral de publicación directa"
+    return (
+        f"> **Borrador por baja confianza.** Mendra abrió este MR como Draft porque {why}. "
+        "Revisalo con más cuidado antes de marcarlo como listo."
+    )
 
 
 def _mr_description(explanation: str, patch_id: str) -> str:
@@ -903,9 +930,13 @@ def _publish_to_mr(scan_run_id: str, mr_context: dict) -> None:
         if not sr:
             return
         findings = list(sr.findings)
+        discards = [
+            (f, reason) for f in findings for p in f.patches
+            if (reason := discard_reason(session, p)) is not None
+        ]
 
         client = GitLabClient()
-        body = _format_mr_comment(findings)
+        body = _format_mr_comment(findings, discards)
         client.post_mr_note(
             project_id=mr_context["gitlab_project_id"],
             mr_iid=mr_context["merge_request_iid"],
@@ -919,7 +950,7 @@ def _publish_to_mr(scan_run_id: str, mr_context: dict) -> None:
         log.info("mr.comment_posted", scan_run_id=scan_run_id, findings=len(findings))
 
 
-def _format_mr_comment(findings: list[Finding]) -> str:
+def _format_mr_comment(findings: list[Finding], discards: list[tuple[Finding, str]] | None = None) -> str:
     by_engine: dict[str, list[Finding]] = {"semgrep": [], "trivy": [], "gitleaks": []}
     for f in findings:
         by_engine.setdefault(f.engine.value, []).append(f)
@@ -943,6 +974,15 @@ def _format_mr_comment(findings: list[Finding]) -> str:
             lines.append(f"  {f.message[:200]}")
         if len(items) > 20:
             lines.append(f"- …and {len(items) - 20} more")
+        lines.append("")
+
+    if discards:
+        lines.append(f"### Descartados — sin MR ({len(discards)})")
+        for f, reason in discards[:20]:
+            loc = f"{f.file_path}:{f.start_line}" if f.start_line else f.file_path
+            lines.append(f"- `{f.rule_id}` — {loc}: {reason[:200]}")
+        if len(discards) > 20:
+            lines.append(f"- …and {len(discards) - 20} more")
         lines.append("")
 
     lines.append("_Review each finding; auto-remediation lands in a follow-up PR when enabled._")

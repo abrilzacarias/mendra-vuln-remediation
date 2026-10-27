@@ -62,6 +62,7 @@ class GitLabClient:
         target_branch: str,
         title: str,
         description: str,
+        labels: list[str] | None = None,
     ) -> dict:
         """RF-PR-01: open an MR with an explicit description payload."""
         url = f"{self.base_url}/api/v4/projects/{project_id}/merge_requests"
@@ -71,6 +72,9 @@ class GitLabClient:
             "title": title,
             "description": description,
         }
+        if labels:
+            # GitLab creates a missing label on the fly from this comma-separated list.
+            payload["labels"] = ",".join(labels)
         log.info("gitlab.open_mr", project_id=project_id, source=source_branch)
         resp = httpx.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
         resp.raise_for_status()

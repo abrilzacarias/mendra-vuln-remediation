@@ -103,6 +103,7 @@ export type PatchDetail = {
   change_summary: string;
   confidence: number;
   residual_risk: string;
+  discard_reason?: string | null;
   llm_model: string;
   unit_start_line: number;
   unit_end_line: number;

@@ -8,12 +8,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.api.auth import current_user
 from app.api.dashboard import _humanize_relative  # reuse Spanish relative time
 from app.core.database import get_db
 from app.core.owasp import OWASP_CATEGORIES, classify_cwe
+from app.core.telemetry import discard_reason
 from app.models.event_log import EventLog
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
@@ -300,6 +301,7 @@ def _patch_to_detail(p: Patch) -> PatchDetail:
         gate02_rule_cleared=p.gate02_rule_cleared,
         gate02_diff_in_scope=p.gate02_diff_in_scope,
         gate02_out_of_scope_paths=p.gate02_out_of_scope_paths,
+        discard_reason=discard_reason(session, p) if (session := object_session(p)) else None,
         published_mr_iid=p.published_mr_iid,
         published_at=p.published_at,
         created_at=p.created_at,

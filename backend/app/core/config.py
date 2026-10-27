@@ -20,7 +20,8 @@ class Settings(BaseSettings):
     # CLAUDE.md tech stack lists "FP16 on RTX 3060 12 GB, Q8 fallback"; FP16 at
     # ~15 GB does not fit in 12 GB VRAM once context + KV cache are loaded, so
     # Q8_0 (~8 GB) is the practical canonical. Quality delta vs FP16 is <1%.
-    llm_model: str = "qwen2.5-coder:7b-instruct-q8_0"
+    # Canonical Chapter VI model (eval-v1): 7B Q4_K_M, the Ollama `7b` tag.
+    llm_model: str = "qwen2.5-coder:7b"
     llm_num_ctx: int = 8192
     llm_timeout_seconds: int = 300
     # Fixed seed for sampling determinism (temperature=0 is only a necessary

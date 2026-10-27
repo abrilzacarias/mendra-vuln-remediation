@@ -227,6 +227,13 @@ function RemediationSection({
         )}
       </section>
 
+      {patch.state === "rejected" && patch.discard_reason && (
+        <section className="card">
+          <h2 style={{ marginBottom: 8 }}>{t("findingDetail.remediation.discardReason")}</h2>
+          <p className="mu" style={{ fontSize: 13, maxWidth: 820 }}>{patch.discard_reason}</p>
+        </section>
+      )}
+
       {patch.residual_risk && (
         <section className="card">
           <h2 style={{ marginBottom: 8 }}>{t("findingDetail.remediation.residualRisk")}</h2>

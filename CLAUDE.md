@@ -22,7 +22,7 @@ Mendra is an open-source, self-hosted security tool that integrates into CI/CD p
 | SCA | Trivy (CLI → JSON) |
 | Secrets | Gitleaks (CLI → JSON) |
 | LLM runtime | Ollama (local HTTP, `format: "json"`, temp 0) |
-| LLM model | Qwen2.5-Coder-7B-Instruct (FP16 on RTX 3060 12 GB, Q8 fallback) |
+| LLM model | Qwen2.5-Coder-7B-Instruct, Q4_K_M (`qwen2.5-coder:7b`, RTX 3060 12 GB) — canonical since tag `eval-v1` |
 | Frontend | TypeScript + React |
 | VCS target | GitLab CE self-hosted (Webhooks + REST API) |
 | Containers | Docker Compose |

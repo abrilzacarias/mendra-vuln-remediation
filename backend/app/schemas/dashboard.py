@@ -141,6 +141,7 @@ class PatchDetail(BaseModel):
     gate02_rule_cleared: bool | None = None
     gate02_diff_in_scope: bool | None = None
     gate02_out_of_scope_paths: list | None = None
+    discard_reason: str | None = None
     published_mr_iid: int | None = None
     published_at: datetime | None = None
     created_at: datetime
