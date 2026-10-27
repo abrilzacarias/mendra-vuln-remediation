@@ -23,6 +23,9 @@ class PatchState(str, Enum):
       MR open failed). A reviewer either approves (→ validated → published) or
       discards (→ discarded) via `POST /api/v1/patches/{id}/{publish,discard}`.
     - published: PR opened on the repository (Inc 4).
+    - merged: PR was merged in GitLab (reconciled via `merge_request` webhook
+      with `action=merge`). Terminal success state for the "every fix is a
+      reviewable PR" invariant.
     - rejected: validation failed (Inc 4).
     """
 
@@ -31,6 +34,7 @@ class PatchState(str, Enum):
     validated = "validated"
     needs_review = "needs_review"
     published = "published"
+    merged = "merged"
     rejected = "rejected"
 
 

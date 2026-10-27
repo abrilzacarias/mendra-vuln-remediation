@@ -1,14 +1,24 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { pullRequestsApi } from "../api/endpoints";
 import type { PullRequestSummary } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
 
+type Tab = "opened" | "merged" | "closed";
+
+const TABS: readonly { key: Tab; labelKey: string }[] = [
+  { key: "opened", labelKey: "pullRequests.openTab" },
+  { key: "merged", labelKey: "pullRequests.mergedTab" },
+  { key: "closed", labelKey: "pullRequests.closedTab" },
+] as const;
+
 export function PullRequestPage() {
   const { t } = useI18n();
+  const [tab, setTab] = useState<Tab>("opened");
   const { status, data, error, reload } = useAsync<PullRequestSummary[]>(
-    () => pullRequestsApi.list("opened"),
-    []
+    () => pullRequestsApi.list(tab),
+    [tab]
   );
 
   return (
@@ -20,10 +30,19 @@ export function PullRequestPage() {
           </div>
           <h1 style={{ marginTop: 2 }}>{t("pullRequests.title")}</h1>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <span className="chip">{t("pullRequests.openTab")}</span>
-          <button type="button" className="btn sm">{t("pullRequests.mergedTab")}</button>
-          <button type="button" className="btn sm">{t("pullRequests.closedTab")}</button>
+        <div className="seg" role="tablist" aria-label={t("pullRequests.title")}>
+          {TABS.map(({ key, labelKey }) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              className={tab === key ? "on" : ""}
+              onClick={() => setTab(key)}
+            >
+              {t(labelKey)}
+            </button>
+          ))}
         </div>
       </div>
 

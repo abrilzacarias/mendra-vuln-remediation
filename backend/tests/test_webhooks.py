@@ -308,6 +308,87 @@ def test_webhook_race_second_call_returns_without_duplicate_task(
     assert mock_task.delay.call_count == 1
 
 
+def _make_published_patch(db, repo, mr_iid: int):
+    """Build Finding + Patch tied to `mr_iid` for merge-event tests."""
+    from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
+    from app.models.patch import Patch, PatchState
+    from app.models.scan_run import ScanRun, ScanRunStatus
+
+    sr = ScanRun(
+        repository_id=repo.id,
+        commit_sha=f"{mr_iid:040d}",
+        branch="main",
+        status=ScanRunStatus.completed,
+    )
+    db.add(sr)
+    db.flush()
+    f = Finding(
+        repository_id=repo.id,
+        scan_run_id=sr.id,
+        engine=FindingEngine.semgrep,
+        rule_id="r",
+        severity=FindingSeverity.high,
+        cwe_id="CWE-89",
+        file_path="x.py",
+        start_line=1,
+        end_line=2,
+        message="m",
+        state=FindingState.pending,
+        raw_output={},
+    )
+    db.add(f)
+    db.flush()
+    p = Patch(
+        finding_id=f.id,
+        can_fix=True,
+        state=PatchState.published,
+        published_mr_iid=mr_iid,
+    )
+    db.add(p)
+    db.commit()
+    return p
+
+
+def test_webhook_mr_merged_marks_published_patches_merged(client, registered_repo, db):
+    from app.models.patch import PatchState
+
+    p = _make_published_patch(db, registered_repo, mr_iid=321)
+    resp = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"},
+        json={
+            "project": {"id": 42},
+            "object_kind": "merge_request",
+            "object_attributes": {"action": "merge", "iid": 321},
+        },
+    )
+    assert resp.status_code == 202
+    db.refresh(p)
+    assert p.state == PatchState.merged
+
+
+def test_webhook_mr_merged_leaves_non_published_state_alone(client, registered_repo, db):
+    """Terminal states (rejected, discarded) must not be regressed by a late merge event."""
+    from app.models.patch import PatchState
+
+    p = _make_published_patch(db, registered_repo, mr_iid=322)
+    p.state = PatchState.rejected
+    db.commit()
+
+    resp = client.post(
+        "/api/v1/webhooks/gitlab",
+        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"},
+        json={
+            "project": {"id": 42},
+            "object_kind": "merge_request",
+            "object_attributes": {"action": "merge", "iid": 322},
+        },
+    )
+    assert resp.status_code == 202
+    db.refresh(p)
+    assert p.state == PatchState.rejected
+
+
 @patch("app.api.webhooks.scan_repository_task")
 def test_webhook_rolls_back_scan_run_when_celery_fails(
     mock_task, client, registered_repo, db

@@ -147,9 +147,10 @@ def list_pull_requests(
 
     if state == "opened":
         q = q.filter(Patch.state == PatchState.published)
+    elif state == "merged":
+        q = q.filter(Patch.state == PatchState.merged)
     elif state == "closed":
         q = q.filter(Patch.state == PatchState.rejected)
-    # "merged" state tracking requires a GitLab round-trip (Inc 5 follow-up).
     # For "all" we do not filter.
 
     q = q.order_by(Patch.published_at.desc().nulls_last(), Patch.created_at.desc())
@@ -212,6 +213,8 @@ def _summarize_group(key: str | int, anchor: Patch, group: list[Patch]) -> PullR
 
 
 def _pr_state(p: Patch) -> str:
+    if p.state == PatchState.merged:
+        return "merged"
     if p.state in (PatchState.rejected, PatchState.discarded):
         return "closed"
     return "opened"

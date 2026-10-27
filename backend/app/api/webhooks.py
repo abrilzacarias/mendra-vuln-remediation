@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.telemetry import log_event
+from app.models.finding import Finding
+from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun
 from app.worker.tasks import create_queued_scan_run, delete_scan_run, scan_repository_task
@@ -74,8 +76,16 @@ def _verify_token(expected: str | None, received: str | None) -> bool:
 def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Session) -> str:
     attrs = payload.get("object_attributes") or {}
     action = attrs.get("action")
+
+    if action == "merge":
+        return _handle_mr_merged(repo, attrs, db)
+
     if action not in ("open", "reopen", "update"):
         log.info("webhook.mr_action_ignored", action=action)
+        return ""
+
+    if repo.configuration and not repo.configuration.scan_on_pr:
+        log.info("webhook.pr_scans_disabled", repository_id=repo.id)
         return ""
 
     last_commit = attrs.get("last_commit") or {}
@@ -113,7 +123,45 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
     return scan_run_id or ""
 
 
+def _handle_mr_merged(repo: Repository, attrs: dict, db: Session) -> str:
+    """RF-VAL-02 closure: an MR Mendra opened was merged.
+
+    Flip every Patch sharing `published_mr_iid` to `merged`. We match by
+    (repo, mr_iid) because `published_mr_iid` is only unique within a repo.
+    """
+    mr_iid = attrs.get("iid")
+    if not mr_iid:
+        raise HTTPException(status_code=400, detail="Incomplete merge_request payload")
+
+    patches = (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repo.id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+    if not patches:
+        log.info("webhook.mr_merged_no_patches", mr_iid=mr_iid, repository_id=repo.id)
+        return ""
+
+    for p in patches:
+        if p.state != PatchState.published:
+            # Only published patches can transition to merged. Skip anything
+            # else (already-merged, rejected, etc.) so we never regress a terminal state.
+            continue
+        p.state = PatchState.merged
+        log_event(db, "patch", p.id, "patch_merged_in_gitlab", {
+            "mr_iid": mr_iid, "repository_id": repo.id,
+        })
+    db.commit()
+    log.info("webhook.mr_merged", mr_iid=mr_iid, repository_id=repo.id, count=len(patches))
+    return ""
+
+
 def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) -> str:
+    if repo.configuration and not repo.configuration.scan_on_push:
+        log.info("webhook.push_scans_disabled", repository_id=repo.id)
+        return ""
+
     commit_sha = payload.get("after")
     ref = payload.get("ref", "")
     branch = ref.replace("refs/heads/", "") if ref.startswith("refs/heads/") else ref
