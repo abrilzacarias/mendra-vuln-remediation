@@ -2014,3 +2014,285 @@ Chapter VI y producción miden el mismo prompt bit-exact.
 - Smoke test: `harness` sigue importando `_few_shot_block` sin
   cambios en los call-sites.
 - Suite backend: **238 passed, 14 skipped** (vs 231/14 antes).
+
+---
+
+## Inc 6 — auditoría del 0/34 en detección SAST sobre el corpus real
+
+### Contexto
+
+Primera corrida completa de `backend/eval/run_eval.py` sobre la muestra
+SAST (34 casos de Vul4Py que reproducen; ver
+`docs/chapter6_corpus_evaluation.md`), con la configuración de producción:
+Semgrep `p/owasp-top-ten`, criterio de TP = hallazgo con el CWE del caso que
+se superpone a la unidad objetivo. Resultado: **TPR 0/34**, así que el LLM no
+se ejecutó en ningún caso SAST. La vía SCA, en cambio, dio TPR 14/14. Un cero
+exacto en 34 casos es sospechoso: antes de decidir nada se auditó el harness.
+
+### Qué se verificó (Paso 1: ¿bug del harness?)
+
+Script de solo lectura (`detection_audit.py`, salida en
+`backend/eval/out/detection_audit.json`), ejecutado en el mismo contenedor y
+con los mismos flags que `app/engines/semgrep.py`.
+
+1. **Commit correcto.** En los 34 casos, `HEAD` del checkout `vulnerable` =
+   `vulnerable_commit` del corpus = `fixed_commit^1` (primer padre del arreglo);
+   `HEAD` de `fixed` = `fixed_commit`; y el archivo objetivo cambia entre ambos.
+   Ejemplo: CVE-2018-7753 → vulnerable `e7f83b82b023`, padre del arreglo
+   `e7f83b82b023`, fixed `c5df5789ec34`. No se está escaneando el arreglo.
+2. **Las reglas cargan.** Control positivo (archivo con `subprocess(...,
+   shell=True)` y `hashlib.md5`) → 2 hallazgos. Sobre el repo vulnerable
+   completo de cada caso: **414 hallazgos en total, 33 de 34 repos con al
+   menos uno**, 0 errores de parseo en los archivos objetivo, y el archivo
+   objetivo figura en `paths.scanned` en los 34 casos.
+3. **Rutas.** El harness compara `finding.path.endswith(target_unit.file_path)`
+   (Semgrep devuelve la ruta absoluta del contenedor; la del corpus es relativa
+   al repo). Ej.: `/app/eval/workspaces/CVE-2024-42353/vulnerable/src/webob/response.py`
+   termina en `src/webob/response.py` → coincide; en una corrida aparte se
+   confirmó que ese hallazgo llega a `_semgrep_hits` y se descarta solo por
+   CWE.
+4. **Criterio de superposición.** Se descarta si
+   `f.end_line < unit.start_line or f.start_line > unit.end_line`. Solo 3 casos
+   tienen algún hallazgo en un archivo que el arreglo modificó, y ninguno toca
+   la unidad ni un hunk del arreglo:
+
+   | Caso | CWE caso | Unidad / hunks del arreglo | Hallazgo |
+   |---|---|---|---|
+   | CVE-2024-42353 | CWE-601 | `response.py:1283-1288`, hunk 1286 | md5 (CWE-327), línea 1274 |
+   | CVE-2025-58438 | CWE-22 | `files.py:141-410`, hunks 31, 33, 466 | md5 (CWE-327), línea 106 |
+   | CVE-2024-22190 | CWE-426 | hunk 329 de `git/index/fun.py` | permisos de archivo (CWE-276), línea 234 |
+
+5. **Verificación manual** (`semgrep --config p/owasp-top-ten --json` sobre el
+   archivo vulnerable en el commit padre): cookiecutter `vcs.py` → 0 resultados;
+   pyjwt `algorithms.py` → 0; webob `response.py` → 1 (md5, línea 1274, CWE-327).
+   Coincide con el harness.
+
+**Conclusión: no hay bug. El 0/34 es real.**
+
+### Caracterización (Paso 2: ¿por qué no detecta?)
+
+- `p/owasp-top-ten` (descargado del registry): 560 reglas, **147 de Python**,
+  de las cuales solo **38 son genéricas** (`python.lang.*`); las otras 109 son
+  de frameworks de aplicación (Django 26, AWS Lambda 17, Flask 16, Pyramid 16,
+  pycryptodome 12, cryptography 11, …). Copia en
+  `backend/eval/out/p-owasp-top-ten.yaml`.
+- **18 de 34 casos tienen un CWE para el que no existe ninguna regla Python**
+  en el ruleset (CWE-20, 88, 444, 913, 426, 312, 346, 184, 345, 402). Los
+  otros 16 tienen reglas de su CWE, pero son reglas de *uso inseguro de APIs*
+  (`shell=True`, `pickle.loads` sobre datos externos, `md5`) y los casos son
+  defectos de lógica dentro de librerías: p. ej. cookiecutter (CWE-78) ya usa
+  `subprocess` con lista de argumentos y la vulnerabilidad es inyección de
+  opciones (`--` faltante); pyjwt (CWE-327) es confusión de algoritmo
+  HMAC/clave pública, no un algoritmo débil.
+- Alcance del arreglo humano: 10 intra-función, 6 inter-función, 18 entre
+  archivos.
+- Todos los casos son código de **librerías** (bleach, werkzeug, requests,
+  urllib3, picklescan, authlib, …), mientras que las reglas de framework
+  buscan patrones en el código de una *aplicación* que usa el framework.
+
+Tabla por caso en `backend/eval/out/sast_case_characterization.json`.
+
+### Decisión
+
+Ninguna todavía: no se cambió código. Se presentaron a la autora los
+hallazgos y la propuesta para el Paso 3 (condición de detección perfecta para
+medir solo la remediación, más rulesets amplios fijados de antemano). La
+autora decide.
+
+### Cómo lo verifiqué
+
+- `detection_audit.py`: 34/34 commits correctos, 34/34 archivos objetivo
+  escaneados, control positivo con 2 hallazgos, 414 hallazgos en los repos.
+- Tres corridas manuales de Semgrep coinciden con el harness.
+
+---
+
+## Inc 6 — condición de oráculo, criterios del corpus y selección de ruleset
+
+Entrada escrita **antes** de ver los resultados de las tareas A y B (las dos
+se lanzaron en paralelo inmediatamente antes).
+
+### Por qué se agrega la condición de oráculo
+
+La auditoría anterior confirmó que el 0/34 en detección SAST con
+`p/owasp-top-ten` es real. Con la configuración de producción el LLM no llegó
+a ejecutarse en ningún caso SAST, así que la remediación —la contribución
+central de la tesis— quedaba sin medir sobre el corpus real.
+
+La condición de **detección perfecta (oráculo)** separa las dos etapas: el
+harness le entrega a Mendra el hallazgo en la unidad vulnerable conocida y
+mide solo la remediación. Es una condición **aparte**, rotulada así en todas
+las salidas; no reemplaza ni mejora el resultado de detección, que sigue
+siendo el de producción.
+
+Diseño (`run_eval.py --oracle-detection`):
+
+- **Hallazgo sintético** con solo lo que daría un escáner: archivo y rango de
+  la unidad objetivo, el CWE del caso con su nombre oficial de MITRE
+  (`corpus/cwe_names.json`, del CSV de la vista 1000) y un mensaje neutro
+  ("CWE-X (nombre) reported in this code unit."). No se pasa el texto del
+  aviso. Severidad HIGH para que RF-GATE-01 lo deje pasar (el filtro previo
+  no es lo que se mide acá).
+- **Sin cambios** en modelo (`qwen2.5-coder:7b` Q4_K_M), prompts, few-shot ni
+  umbrales de RF-VAL-02.
+- **GATE-02**: el control de alcance del diff corre igual que en producción;
+  la re-ejecución de la regla **no se evalúa** porque no hay regla de origen.
+  `rule_cleared = null`, nunca un `true` vacío; tampoco se usa el test de
+  explotación como sustituto (ya es el oráculo de adecuación). En
+  `decide()`, `null` no bloquea.
+- **Funcionalmente adecuado** (más estricto que la definición original de la
+  tesis): el archivo parchado parsea, los tests de explotación pasan después
+  del parche, la base sigue verde, y el exploit fallaba antes del parche. Los
+  tests excluidos por fallar también en `fixed` se listan por caso en
+  `out/noise_by_case.csv`.
+- Salidas: `out/raw_sast_oracle.jsonl`, `out/by_case_oracle.csv`, sección
+  propia en `summary.json` con la nota de GATE-02.
+
+### Cambio en los criterios del corpus
+
+- **Sin filtro por cobertura de CWE.** 18 de los 34 casos tienen un CWE para
+  el que `p/owasp-top-ten` no tiene ninguna regla Python. Sacarlos inflaría
+  la tasa de detección y escondería exactamente el límite que se quiere
+  medir; además la remediación con oráculo no depende de que exista una
+  regla.
+- **Se mantienen los casos entre archivos** (18 de 34). Mendra, por diseño
+  (invariante 3 y GATE-02), reescribe una sola unidad; en estos casos se
+  espera abstención, descarte por alcance o un parche que no alcance a
+  cerrar la vulnerabilidad. Eso es un resultado, no un error, y se reporta
+  desglosado por `fix_scope` (intra-función / inter-función / entre
+  archivos), un campo nuevo del corpus calculado del diff del arreglo humano
+  (más de un archivo de código tocado → entre archivos; una unidad →
+  intra-función; si no → inter-función).
+- Se descartó el pedido previo de reglas propias, remediación multiarchivo y
+  conjunto de test separado: queda como trabajo futuro.
+
+### Criterio de selección de ruleset (declarado antes de correr)
+
+Tarea A mide la detección sobre los mismos 34 casos con cuatro rulesets,
+fijados en `eval/detection.py` antes de ver resultados: `p/owasp-top-ten`
+(producción), `p/python`, `p/security-audit`, `p/default`. Para cada uno:
+TPR (versión vulnerable), TNR (versión corregida) con el mismo criterio de
+CWE + superposición de líneas, y hallazgos totales por repo (costo de ruido).
+
+**Regla:** la configuración de producción sigue siendo `p/owasp-top-ten`
+salvo que otro ruleset tenga **mayor TPR** con un **TNR no menor** que el de
+`p/owasp-top-ten`. Empates → el de menos hallazgos totales. Se reportan los
+cuatro rulesets gane quien gane.
+
+Detalles de ejecución: cada caso se escanea sobre una exportación limpia de
+los commits (`git archive`) y no sobre los workspaces, porque la tarea B
+parcha esos checkouts en el lugar mientras corre los tests.
+
+**Licencias:** las reglas se descargan del registry de Semgrep solo para esta
+medición; no se copian al repositorio. Antes de redistribuirlas (por ejemplo,
+vendorizarlas en la imagen) hay que revisar su licencia: las reglas del
+registry no son todas de licencia libre.
+
+---
+
+## Inc 6 — evaluación de remediación desde vulnerabilidades confirmadas (`eval-v1`)
+
+### Cambio de qué se mide
+
+Chapter VI evalúa a Mendra **solo en remediación**, partiendo de
+vulnerabilidades confirmadas. La detección (TPR/TNR) deja de ser variable: mide
+a Semgrep y Trivy, no a Mendra. Los resultados de detección en producción
+(SAST 0/34 con `p/owasp-top-ten`, SCA 14/14 con Trivy) quedan como párrafo de
+contexto que justifica el diseño. Esta decisión reemplaza la condición
+"producción vs oráculo" de la entrada anterior: ahora SAST es siempre oráculo
+y SCA usa el hallazgo real de Trivy.
+
+### Destinos de RF-VAL-02: `publish` / `publish_draft` / `discard`
+
+`auto_publish` / `human_review` se reemplazan por:
+
+- `publish`: MR normal. Gates en orden y confianza ≥ 0,85.
+- `publish_draft`: MR Draft (título con `Draft: `), label
+  `mendra::baja-confianza` y aviso en español al principio de la descripción
+  con el valor de confianza y la señal débil: confianza entre 0,5 y 0,85, o el
+  test asociado falla. Antes, `human_review` dejaba el parche en `needs_review`
+  sin MR; ahora el Draft es el lugar de la revisión humana. `needs_review`
+  queda solo como respaldo si falla la apertura del MR.
+- `discard`: sin MR. El motivo se registra en el `EventLog`, se lista en una
+  sección "Descartados" del comentario de resumen del MR original y se muestra
+  en el panel (`discard_reason` en el detalle del parche).
+
+**Cambio de orden deliberado:** el umbral mínimo (0,5) ahora se aplica antes
+que el test asociado. Antes, un test fallido con confianza 0,3 iba a revisión;
+ahora se descarta. El mínimo es un piso para cualquier MR, Draft incluido. En
+SCA los drafts se agrupan en un MR aparte por manifiesto, para que un bump
+débil no convierta en Draft a uno confiable.
+
+### Fallas del pipeline separadas de la abstención
+
+`Patch` gana el campo `failure` (`timeout`, `error`, `context_overflow`,
+`malformed`). Producción sigue tratándolas como `can_fix=false` (invariante:
+una falla nunca se publica), pero la evaluación ya no las cuenta como
+abstención. Abstención = el modelo respondió JSON válido con `can_fix: false`.
+
+### Decisiones de método
+
+- **Modelo canónico: `qwen2.5-coder:7b` (Q4_K_M)**, decisión de la autora. Es
+  el modelo de todas las corridas previas. Se corrigieron el default de
+  `config.py` (decía Q8, que nunca estuvo descargado), el `.env` local (decía
+  3B) y la tabla de stack de CLAUDE.md.
+- **Señal VAL-01 para `decide()` = suite base después del parche**, en ambos
+  tracks (decisión de la autora). El test de explotación llega con el commit
+  del arreglo, así que pasárselo a la matriz filtraba el oráculo de adecuación
+  a la decisión y volvía circular la tabla destino × adecuación. **Ojo:** en
+  producción el worker llama a `validate_patch` sin `run_tests`, así que hoy
+  `tests_pass` es siempre `None`; la matriz evaluada es algo más estricta que
+  la de producción. Queda dicho en `summary.md`.
+- **GATE-02 en SAST:** "regla limpiada" = `null` (no hay regla de origen). El
+  test de explotación nunca se usa como sustituto. El control de alcance del
+  diff corre igual que en producción.
+- **Adecuación funcional:** SAST = exploit rojo antes, verde después, y suite
+  base verde después. SCA = Trivy ya no reporta el ID y suite base verde. Se
+  calcula **sobre todos los casos** (una abstención cuenta como no adecuada);
+  queda `null` solo si la verdad de base no se cumplía antes del parche.
+- **Minimalidad:** líneas +/− y archivos del parche de Mendra contra el
+  arreglo de los mantenedores (`git diff --numstat vulnerable..fixed`, solo
+  fuentes Python que no son tests). En SCA la referencia es el pin a
+  `fixed_version`, y se marca si el bump cruza versión mayor.
+- **Tiempo de remediación:** desde que el hallazgo entra al módulo hasta la
+  decisión, con etapas contiguas (contexto, LLM o bump, validación, gates,
+  decisión). Incluye la corrida de la suite base, porque es la señal VAL-01.
+  Las observaciones de verdad de base (exploit y suite antes; exploit
+  después) quedan fuera del reloj.
+- IC95 de Wilson; sin intervalos por CWE; subgrupos por alcance con conteos.
+
+### Harness
+
+- `eval/run_eval.py` reescrito: una línea por caso en
+  `out/sast_results.jsonl` / `out/sca_results.jsonl`. **Reanudable:** salta los
+  casos ya presentes y reintenta los que fallaron por infraestructura (gana la
+  última línea por id).
+- `out/run_metadata.json`: tag, commit, digest del modelo, versión y fecha de
+  la base de Trivy, versión de Semgrep, hardware, y `first_cut` con los IDs de
+  este primer corte (34 SAST / 14 SCA). Guarda una **huella de la
+  configuración congelada** (modelo y digest, num_ctx, seed, few-shot,
+  umbrales, hashes de prompts, RAG, `decision.py` y `few_shot.py`). Para
+  extender a 50/30, el runner agrega casos nuevos sin re-correr los
+  existentes, y se niega a hacerlo si la huella cambió.
+- `eval/metrics.py`: funciones puras con los denominadores fijados en el
+  docstring. `eval/report.py` genera `out/summary.md` desde los JSONL; se puede
+  regenerar en cualquier momento.
+- `_semgrep_hits` pasó a `eval/detection.py`, su único usuario ahora.
+
+### Desglose del corpus SAST por alcance del arreglo humano
+
+10 intra-función, 6 inter-función, 18 entre archivos. Más de la mitad de los
+casos tienen un arreglo que Mendra, por diseño (invariante 3 + GATE-02), no
+puede reproducir completo: ahí se espera abstención, descarte por alcance o
+un parche que no alcanza.
+
+### Cómo lo verifiqué
+
+- `test_decision.py` reescrito (incluye piso mínimo antes del test, umbral
+  inclusivo, `rule_cleared=None` no bloquea), `test_publish_draft.py` (título,
+  label, aviso, batch SCA, sección de descartes), `test_eval_metrics.py`
+  (denominadores, Wilson contra valores calculados a mano, conteo de diff,
+  ratio, tabla cruzada), y cableado del runner en `test_eval_corpus.py` (la
+  matriz ve la suite base y no el exploit; abstención vs overflow/timeout/mal
+  formada; reanudación; huella congelada).
+- Suite backend: **342 passed, 3 skipped**. Frontend: `tsc --noEmit` limpio.

@@ -30,3 +30,7 @@ ROADME.md
 
 # Evaluation sweep outputs — reproducible from `python -m scripts.evaluation.sweep`
 backend/scripts/evaluation/outputs/
+
+# Corpus evaluation — workspaces are cloned from the pinned SHAs in corpus/*.jsonl
+backend/eval/workspaces/
+backend/eval/out/

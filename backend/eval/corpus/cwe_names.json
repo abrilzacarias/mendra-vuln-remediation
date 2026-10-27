@@ -1,0 +1,31 @@
+{
+ "source": "https://cwe.mitre.org/data/csv/1000.csv.zip (1000.csv)",
+ "names": {
+  "CWE-20": "Improper Input Validation",
+  "CWE-22": "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+  "CWE-74": "Improper Neutralization of Special Elements in Output Used by a Downstream Component ('Injection')",
+  "CWE-78": "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
+  "CWE-79": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+  "CWE-88": "Improper Neutralization of Argument Delimiters in a Command ('Argument Injection')",
+  "CWE-91": "XML Injection (aka Blind XPath Injection)",
+  "CWE-93": "Improper Neutralization of CRLF Sequences ('CRLF Injection')",
+  "CWE-94": "Improper Control of Generation of Code ('Code Injection')",
+  "CWE-184": "Incomplete List of Disallowed Inputs",
+  "CWE-200": "Exposure of Sensitive Information to an Unauthorized Actor",
+  "CWE-285": "Improper Authorization",
+  "CWE-290": "Authentication Bypass by Spoofing",
+  "CWE-295": "Improper Certificate Validation",
+  "CWE-312": "Cleartext Storage of Sensitive Information",
+  "CWE-327": "Use of a Broken or Risky Cryptographic Algorithm",
+  "CWE-345": "Insufficient Verification of Data Authenticity",
+  "CWE-346": "Origin Validation Error",
+  "CWE-402": "Transmission of Private Resources into a New Sphere ('Resource Leak')",
+  "CWE-426": "Untrusted Search Path",
+  "CWE-444": "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')",
+  "CWE-502": "Deserialization of Untrusted Data",
+  "CWE-601": "URL Redirection to Untrusted Site ('Open Redirect')",
+  "CWE-613": "Insufficient Session Expiration",
+  "CWE-913": "Improper Control of Dynamically-Managed Code Resources",
+  "CWE-915": "Improperly Controlled Modification of Dynamically-Determined Object Attributes"
+ }
+}
