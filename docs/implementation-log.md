@@ -2345,6 +2345,46 @@ deriva de entorno y se reporta así (adecuación no verificable). En esos casos
 la matriz había mandado el parche a `publish_draft` por "test asociado falla":
 eso también era un artefacto de la contención.
 
+**Resultado de la re-medición en máquina quieta (corrige lo anterior):**
+
+- La contención explicaba solo **parte** de los casos. CVE-2024-49768 pasó a
+  tener la verdad de base en orden (abstención, adecuación ✗ en vez de "no
+  verificable").
+- **Persisten en máquina quieta** (deriva de entorno, se reportan como no
+  verificables): SAST CVE-2023-32309 y CVE-2025-62800; SCA pymysql, configobj
+  y grpcio, además de pygments. Para pygments, la explicación de arriba
+  ("contención verificada") fue apresurada: `test_import_time` falla también
+  con la máquina quieta. Es un test de tiempo que depende del I/O de los bind
+  mounts de Docker Desktop en Windows y en la reproducción había pasado; es
+  inestable por entorno, no un efecto demostrado de la carga.
+- **Timeouts:** CVE-2024-22190 vuelve a dar timeout en máquina quieta (prompt
+  de 14 822 caracteres, GPU al 96% generando): es un resultado real del
+  pipeline. CVE-2024-55655 pasó de timeout a abstención en 3 s: el primer
+  timeout fue infraestructura (Ollama no respondió; `prompt_tokens=None`).
+- **CVE-2024-34078:** Ollama devuelve `500 Internal Server Error` las dos veces,
+  en el mismo punto (~20 s). Es un error reproducible del servidor LLM con ese
+  prompt; en producción termina como `can_fix=false`, nunca publica. En las
+  métricas queda fuera de los denominadores y listado como error.
+- Las líneas originales están en `out/*_results_contention.jsonl`.
+
+### Bug de producción encontrado por la evaluación: GATE-02 SCA no se limita al manifiesto
+
+Caso urllib3 2.0.4 → 2.0.6 (CVE-2023-43804, auth0-python): el bump es
+correcto, pero termina en `discard` ("originating rule still fires"). La causa
+es que `regression._trivy_cleared` busca el `VulnerabilityID` en **todo** el
+árbol, y el mismo repo tiene `poetry.lock` con `urllib3==2.0.4`. Trivy emite un
+hallazgo por manifiesto, así que en producción cada bump se descarta por culpa
+del otro manifiesto y **ninguno se publica nunca**. Arreglo previsto después
+de Chapter VI: filtrar por `_target == finding.file_path` (y por `PkgName`). No
+se corrige ahora por el congelamiento; el caso se reporta como medido
+(adecuación ✗, porque la adecuación SCA usa el mismo re-chequeo). Con un
+criterio limitado al manifiesto, el caso sería adecuado. Se reporta así en el
+texto y no se reescribe el número.
+
+Otros casos SCA de la fase quieta: zipp tuvo la suite base roja antes y verde
+después (test inestable; adecuación no verificable, destino `publish`);
+aiohttp (aiohttp-sse) tuvo la suite roja antes y después (deriva de entorno).
+
 ### Extensión SCA: resultado y dos hallazgos
 
 30 candidatos nuevos → 25 reproducen → 16 sorteados con `Random(42)`
