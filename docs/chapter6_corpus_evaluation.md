@@ -944,3 +944,397 @@ Determinismo: SHAs fijados (se rechazan nombres de rama), semilla de muestreo
       resultados.
 - [ ] Versionar `out/` final en `docs/results/`.
 - [ ] Actualizar §3.4 de la tesis (CVEfixes → Vul4Py) y declarar Q4_K_M.
+
+---
+
+## 14. Extensión a 30 SCA
+
+La muestra SCA tenía 14 casos (los que reproducían de los 24 del marco, §4.2).
+Para llegar a 30 se buscaron candidatos nuevos con los mismos criterios del
+§4.1, se agregaron **al final** de `frame_sca.jsonl` (las 24 líneas
+originales quedan intactas y en su lugar), se reprodujeron solo los nuevos y
+se sortearon 16 de los que reproducen. Las 14 líneas de `sca.jsonl` no se
+tocaron; las 16 nuevas van al final, con los comandos calibrados.
+
+### 14.1 Método de búsqueda
+
+A diferencia de la primera pasada (§4.1, lectura manual de manifiestos), esta
+se hizo con un script de cribado ejecutado en la imagen del backend
+(contenedor descartable, sin instalar ni ejecutar código de los proyectos):
+
+1. **Repositorios**: ~70 proyectos Python de GitHub con `requirements.txt`
+   de pines exactos (Dependabot, pip-compile o export de poetry) y suite
+   pytest: aio-libs, encode, bots de `python/*`, docker-py, auth0, esphome,
+   timesketch, probe-scraper, aider, certbot, ejemplos de Azure-Samples y
+   pamelafox, etc. Se excluyeron de entrada microblog, microblog-api y
+   whoogle-search (ya 4 casos cada uno).
+2. **Historia**: clon completo; para cada archivo llamado exactamente
+   `requirements.txt` (en la raíz o en un subdirectorio) se recorrió cada
+   commit desde 2023-01-01 que lo modifica (`--first-parent`) y se leyeron sus
+   pines `paquete==versión`. Para cada par (paquete, versión) se tomó el
+   commit **más nuevo** que lo fija: el estado justo antes de que el proyecto
+   lo actualizara.
+3. **OSV** (`POST /v1/query` por par y `GET /v1/vulns/<id>`): avisos no
+   retirados, con alias GHSA; `fixed_version` = el menor evento `fixed`
+   mayor que la versión vulnerable en un rango que la contiene.
+4. **PyPI JSON**: la versión corregida existe y no está *yanked*; la
+   vulnerable tiene wheel para CPython 3.11 / manylinux x86_64 o
+   `py3-none-any` (la imagen no tiene compilador C).
+5. **Trivy de la imagen** (0.71.2, base 2026-10-13, `--skip-db-update`) sobre
+   un `requirements.txt` de una línea: reporta el GHSA/CVE con la versión
+   vulnerable y **no** con la corregida. Descarta de antemano avisos
+   posteriores a la base y diferencias de rango entre OSV y Trivy.
+6. **Línea del bumper**: la primera línea que contiene el nombre del paquete
+   debe ser su pin (§4.1). El cribado comprobaba que esa línea *empezara* por
+   el nombre, lo que deja pasar prefijos como `setuptools-rust` (ver el
+   descarte de certbot en §14.3).
+7. **Revisión manual** por proyecto en el commit elegido: comando de tests
+   que instala desde el propio manifiesto, ningún otro archivo instalado fija
+   el mismo paquete, sin requisitos `git+`, sin submódulos necesarios,
+   compatible con Python 3.11.
+
+Diversidad: como máximo 2 casos por proyecto (esphome y aiohttp-debugtoolbar
+ya tenían 1; se agregó 1 a cada uno), ningún par (paquete, aviso) repetido
+ni con el marco original ni entre los nuevos, y saltos de parche cuando un
+paquete tenía varios avisos.
+
+### 14.2 Candidatos (30, líneas 25–54 de `frame_sca.jsonl`)
+
+| # | Caso | Paquete | Vulnerable → corregida | Proyecto @ commit | Veredicto |
+|---|---|---|---|---|---|
+| 25 | GHSA-34jh-p97f-mpxf / CVE-2024-37891 | urllib3 | 2.2.1 → 2.2.2 | Azure-Samples/openai-chat-app-quickstart @ `56fac93377` (`src/requirements.txt`) | reproduce |
+| 26 | GHSA-g7vv-2v7x-gj9p / CVE-2024-34062 | tqdm | 4.66.2 → 4.66.3 | Azure-Samples/openai-chat-app-quickstart @ `58149273f2` (`src/requirements.txt`) | reproduce |
+| 27 | GHSA-jfmj-5v4g-7637 / CVE-2024-5569 | zipp | 3.19.0 → 3.19.1 | Azure-Samples/azure-search-openai-demo @ `f16c26b18c` (`app/backend/requirements.txt`) | reproduce (13) |
+| 28 | GHSA-27mf-ghqm-j3j8 / CVE-2024-52303 | aiohttp | 3.10.10 → 3.10.11 | aio-libs/aiohttp-debugtoolbar @ `3747265af2` | reproduce (1) |
+| 29 | GHSA-6vqw-3v5j-54x4 / CVE-2024-26130 | cryptography | 42.0.3 → 42.0.4 | aio-libs/aiohttp-security @ `ce5de66a1b` | reproduce |
+| 30 | GHSA-45c4-8wx5-qw6w / CVE-2023-37276 | aiohttp | 3.8.4 → 3.8.5 | aio-libs/aiohttp-security @ `aa73688eb5` | reproduce |
+| 31 | GHSA-jfhm-5ghh-2f97 / CVE-2023-49083 | cryptography | 41.0.5 → 41.0.6 | aio-libs/aiohttp-session @ `52019d263c` | **descarte** |
+| 32 | GHSA-mrfv-m5wm-5w6w / CVE-2025-69277 | pynacl | 1.6.1 → 1.6.2 | aio-libs/aiohttp-session @ `4ea1692d7a` | reproduce (24) |
+| 33 | GHSA-9548-qrrj-x5pj / CVE-2025-53643 | aiohttp | 3.12.13 → 3.12.14 | aio-libs/aiohttp-sse @ `8ac6c4930b` | reproduce |
+| 34 | GHSA-v845-jxx5-vc9f / CVE-2023-43804 | urllib3 | 2.0.4 → 2.0.6 | auth0/auth0-python @ `cd35bba3b5` | reproduce |
+| 35 | GHSA-gfw2-4jvh-wgfg / CVE-2023-47627 | aiohttp | 3.8.5 → 3.8.6 | auth0/auth0-python @ `3aa6cdd391` | reproduce |
+| 36 | GHSA-45x7-px36-x8w8 / CVE-2023-48795 | paramiko | 2.11.0 → 3.4.0 | docker/docker-py @ `976c84c481` | reproduce |
+| 37 | GHSA-9hjg-9r4m-mvj7 / CVE-2024-47081 | requests | 2.31.0 → 2.32.4 | docker/docker-py @ `976c84c481` | **descarte** |
+| 38 | GHSA-cpwx-vrp4-4pq7 / CVE-2025-27516 | jinja2 | 3.1.4 → 3.1.6 | encode/httpcore @ `8b8ab18bc7` | reproduce |
+| 39 | GHSA-79v4-65xg-pq4g / CVE-2024-12797 | cryptography | 44.0.0 → 44.0.1 | encode/httpx @ `0cb7e5a2e7` | reproduce (2) |
+| 40 | GHSA-gc5v-m9x4-r6x2 / CVE-2026-25645 | requests | 2.32.5 → 2.33.0 | esphome/esphome @ `7a40759567` | reproduce (4) |
+| 41 | GHSA-5wmx-573v-2qwq / CVE-2025-69534 | markdown | 3.8 → 3.8.1 | google/timesketch @ `fad18817bc` | reproduce |
+| 42 | GHSA-hrfv-mqp8-q5rw / CVE-2023-46136 | werkzeug | 2.3.7 → 2.3.8 | mozilla/probe-scraper @ `3e2387b03e` | reproduce |
+| 43 | GHSA-gmj6-6f8f-6699 / CVE-2024-56201 | jinja2 | 3.1.3 → 3.1.5 | mozilla/probe-scraper @ `2b261116dd` | reproduce |
+| 44 | GHSA-hc5x-x2vx-497g / CVE-2024-6827 | gunicorn | 21.2.0 → 22.0.0 | pamelafox/flask-charts-api-container-app @ `7de351032c` (`src/requirements.txt`) | reproduce |
+| 45 | GHSA-428g-f7cq-pgp5 / CVE-2025-68480 | marshmallow | 3.21.3 → 3.26.2 | pamelafox/flask-charts-api-container-app @ `f2eb1b3fdd` (`src/requirements.txt`) | reproduce |
+| 46 | GHSA-3f63-hfp8-52jq / CVE-2023-50447 | pillow | 9.5.0 → 10.2.0 | pamelafox/staticmaps-function @ `c9342da11d` | **descarte** |
+| 47 | GHSA-g92j-qhmh-64v2 / CVE-2024-40647 | sentry-sdk | 2.7.1 → 2.8.0 | python/bedevere @ `e66ff532e4` | reproduce |
+| 48 | GHSA-54p9-h82j-f925 / CVE-2026-104874 | multidict | 6.7.1 → 6.9.1 | python/bedevere @ `d68747c327` | reproduce |
+| 49 | GHSA-cq5v-8q36-5273 / CVE-2026-69244 | aiohttp | 3.14.1 → 3.14.3 | python/blurb_it @ `de73e84e7d` | reproduce |
+| 50 | GHSA-j8r2-6x86-q33q / CVE-2023-32681 | requests | 2.30.0 → 2.31.0 | Aider-AI/aider @ `05b0597f8b` | reproduce (3) |
+| 51 | GHSA-xqr8-7jwr-rhp7 / CVE-2023-37920 | certifi | 2023.5.7 → 2023.7.22 | Aider-AI/aider @ `05b0597f8b` | reproduce (3) |
+| 52 | GHSA-8495-4g3g-x7pr / CVE-2024-52304 | aiohttp | 3.9.5 → 3.10.11 | Azure-Samples/openai-chat-app-entra-auth-builtin @ `c2684a6716` (`src/requirements.txt`) | **descarte** |
+| 53 | GHSA-5rjg-fvgr-3xxf / CVE-2025-47273 | setuptools | 78.1.0 → 78.1.1 | certbot/certbot @ `16f858547f` (`tools/requirements.txt`) | **descarte** |
+| 54 | GHSA-w3h3-4rj7-4ph4 / CVE-2024-1135 | gunicorn | 21.2.0 → 22.0.0 | pamelafox/simple-flask-api-container @ `209ab147c1` (`src/requirements.txt`) | reproduce |
+
+Entre paréntesis, los tests excluidos como ruido por la calibración del §5.4
+(referencia = antes del bump). 30 avisos distintos, 18 paquetes, 21
+proyectos. Saltos de versión mayor: paramiko 2→3, pillow 9→10, gunicorn
+21→22 (×2). Avisos muy recientes, todos presentes en la base de Trivy del
+2026-10-13 (lo verificó el paso 5): multidict CVE-2026-104874 (publicado el
+2026-10-05), aiohttp CVE-2026-69244 (2026-08) y requests CVE-2026-25645
+(2026-03). El primero confirma que la reserva "multidict 6.7.1→6.9.1" del
+§4.4 sí está en la base.
+
+Comandos base: cada uno instala desde el manifiesto del caso, o desde un
+archivo que lo incluye con `-r` (p. ej. `requirements-dev.txt` →
+`-r src/requirements.txt`). En entra-auth-builtin el `requirements-dev.txt`
+incluía además `scripts/requirements.txt`, que fija el mismo aiohttp, así que
+se instala solo `src/requirements.txt` más las herramientas de test. En
+azure-search-openai-demo se tomó el commit `f16c26b18c`, donde
+`requirements-dev.txt` ya no incluía `scripts/requirements.txt` (en commits
+anteriores ese archivo fijaba también pillow y tqdm), y se ignora
+`tests/e2e.py` (Playwright con navegador).
+
+### 14.3 Rechazos
+
+**Antes de entrar al marco** (revisión manual, paso 7):
+
+| Candidato | Motivo |
+|---|---|
+| Azure-Samples/image-search-aisearch (werkzeug, quart) | No tiene suite de tests |
+| mitre/caldera (reportlab, setuptools) | `donut-shellcode` solo existe como sdist (requiere compilador) y los plugins son submódulos git |
+| python/miss-islington (redis) | Requisito `git+https://…` (cherry-picker) |
+| aio-libs/aiohttp-devtools | Su `requirements.txt` fija `pytest==6.2.5` en todos los commits candidatos |
+| python/buildmaster-config | Sin tests (configuración de buildbot) |
+| Azure-Samples/Cosmic-Food-RAG-app (orjson) | Apunta a Python 3.12; las dependencias de test están solo en `src/pyproject.toml` |
+| aio-libs/aiocache (redis) | La suite necesita Redis y Memcached |
+| CTFd/CTFd | Mismos motivos del §4.4 |
+| certbot (markdown-it-py 2.1.0, feb-2023) | Pines de 2023 en `tools/requirements.txt` con riesgo de sdists sin compilador; se dejó solo el caso de 2025 |
+| Kludex/uvicorn (cryptography) | El caso del marco original ya falló después del bump (§9) y solo ofrecía otro aviso de cryptography |
+| Pares repetidos | P. ej. gunicorn CVE-2024-6827 en simple-fastapi-container, urllib3 CVE-2024-37891 en docker-py/probe-scraper/httpcore: un solo proyecto por par |
+
+**En la reproducción** (5 de 30):
+
+| Caso | Causa |
+|---|---|
+| cryptography CVE-2023-49083 (aiohttp-session @52019d26) | Base roja antes y después del bump: errores de *teardown* de pytest-aiohttp/pluggy (`PluggyTeardownRaisedWarning`, `DeprecationWarning`) convertidos en error por `filterwarnings = error`. Cada ronda de calibración destapaba errores nuevos y se agotaron las 4 rondas (60 tests excluidos, 2 errores pendientes). Ruido del entorno, no del bump. |
+| requests CVE-2024-47081 (docker-py @976c84c4) | **El bump rompe la suite**: 5 tests de sockets Unix (`test_*pool_size_unix`, `UnixSocketStreamTest`) fallan con requests 2.32.4 y pasan con 2.31.0. Es la incompatibilidad conocida de docker-py con requests ≥ 2.32 (adaptador `http+docker`). |
+| pillow CVE-2023-50447 (staticmaps-function @c9342da1) | **El bump rompe la suite**: Pillow 10 eliminó `ImageDraw.textsize`, que usa py-staticmaps (`AttributeError`). Salto de versión mayor. |
+| aiohttp CVE-2024-52304 (openai-chat-app-entra-auth-builtin @c2684a67) | **El bump no instala**: aiohttp 3.10.11 exige un `yarl` más nuevo que el `yarl==1.9.4` fijado en el mismo archivo (`ResolutionImpossible`). Subir una sola línea no alcanza cuando el manifiesto fija también las transitivas. |
+| setuptools CVE-2025-47273 (certbot @16f85854) | Falla en `prepare`: la primera línea que contiene `setuptools` es `setuptools-rust==1.11.1` (`-` ordena antes que `=`), así que `_find_dep_line` no devuelve el pin. Es la limitación del bumper descrita en §4.1; el cribado no la detectó (paso 6). |
+
+Tres de los cinco descartes (docker-py, staticmaps, entra-auth) son
+**regresiones reales del bump**, no fallas del harness: justamente lo que
+RF-VAL-01 debería frenar en producción. Quedan fuera de la muestra por el
+criterio del §5.2 (base verde después del bump), lo que sesga la muestra SCA
+hacia bumps que no rompen; conviene declararlo en amenazas a la validez
+(§11).
+
+Ejecución: 3 contenedores descartables `mendra-corpus-sca-r{0,1,2}` en
+paralelo con `python -m eval.reproduce --track sca --cases <30 ids> --resume`
+(backend montado solo lectura; volúmenes `mendra_eval_ws` y
+`mendra_pipcache`; `out/` y `corpus/` con escritura). Los veredictos se
+agregaron a `out/reproduce_sca.jsonl` (54 líneas, una por caso del marco); la
+salida de cada contenedor está en `out/repro_sca_ext_{0,1,2}.log`.
+**Reproducen 25 de 30**; alcanzó la primera ronda y no hicieron falta rondas
+extra de búsqueda.
+
+### 14.4 Sorteo
+
+No se usó `reproduce --select`: reescribe `sca.jsonl` entero y volvería a
+sortear los 14 existentes. En su lugar:
+
+1. Elegibles = los 25 ids nuevos que reproducen, **en el orden del marco**
+   (líneas 25–54).
+2. `random.Random(42).sample(elegibles, 16)`.
+3. Los 16 se agregan al final de `sca.jsonl` en orden del marco, con el
+   `baseline_test_cmd` calibrado de su veredicto (igual que `--select`).
+
+Sorteados (16): urllib3 CVE-2024-37891 (openai-chat-app-quickstart), tqdm
+CVE-2024-34062 (openai-chat-app-quickstart), zipp CVE-2024-5569
+(azure-search-openai-demo), aiohttp CVE-2024-52303 (aiohttp-debugtoolbar),
+cryptography CVE-2024-26130 (aiohttp-security), aiohttp CVE-2025-53643
+(aiohttp-sse), urllib3 CVE-2023-43804 (auth0-python), jinja2 CVE-2025-27516
+(httpcore), requests CVE-2026-25645 (esphome), markdown CVE-2025-69534
+(timesketch), gunicorn CVE-2024-6827 (flask-charts-api-container-app),
+multidict CVE-2026-104874 (bedevere), aiohttp CVE-2026-69244 (blurb_it),
+requests CVE-2023-32681 (aider), certifi CVE-2023-37920 (aider) y gunicorn
+CVE-2024-1135 (simple-flask-api-container).
+
+Reproducen pero no salieron (9, reserva): aiohttp CVE-2023-37276
+(aiohttp-security), pynacl CVE-2025-69277 (aiohttp-session), aiohttp
+CVE-2023-47627 (auth0-python), paramiko CVE-2023-48795 (docker-py),
+cryptography CVE-2024-12797 (httpx), werkzeug CVE-2023-46136 y jinja2
+CVE-2024-56201 (probe-scraper), marshmallow CVE-2025-68480
+(flask-charts-api-container-app), sentry-sdk CVE-2024-40647 (bedevere).
+
+Muestra SCA resultante: **30 casos** (14 + 16). Entre los 16 nuevos,
+openai-chat-app-quickstart y aider aportan 2 cada uno y el resto 1 (esphome
+queda con 2 en total). Salto de versión mayor en los 16: solo gunicorn
+21→22 (×2); el resto son bumps de parche o de versión menor (multidict
+6.7→6.9, requests 2.32→2.33). Aiohttp aparece 3 veces con avisos distintos.
+
+Nota para `run_eval`: estos 16 casos no están en el `first_cut` de
+`out/run_metadata.json`; el runner los agrega como casos nuevos (es
+reanudable) y exige que la huella de la configuración congelada (`eval-v1`)
+no haya cambiado. Sus workspaces de reproducción están en el volumen
+`mendra_eval_ws`; si la corrida usa el bind mount `backend/eval/workspaces`,
+`prepare` los clona de nuevo.
+
+---
+
+## 15. Extensión a 50 SAST
+
+La muestra SAST tenía 34 casos: los que reproducían de los 60 del marco
+(§3.7–3.8). El marco del Top 10 quedó agotado, así que para llegar a 50 hacían
+falta 16 casos más. No se rescató ningún descarte del marco original.
+
+### 15.1 Decisión: población ampliada a CWE fuera del Top 10
+
+La autora decidió ampliar la población con los **37 casos de Vul4Py cuyo CWE
+está fuera del OWASP Top 10** (tabla "Casos con CWE fuera del Top 10" del
+§3.2). No se usó otra fuente. A partir de esta extensión, la población SAST
+pasa a ser "Vul4Py con CWE asignado en OSV", no solo "Vul4Py ∩ Top 10". La
+muestra mezcla las dos subpoblaciones y hay que declararlo en el texto (los
+CWE nuevos son en su mayoría DoS y agotamiento de recursos: CWE-400, 770,
+674, 1333, 409, 407).
+
+Las líneas nuevas se agregaron **al final** de `frame_sast.jsonl` (líneas
+61–95). Las 60 originales quedaron byte a byte iguales y en su lugar.
+`prepare.load_cases("sast", frame=True)` valida las 95.
+
+### 15.2 Construcción de las líneas (mismo método del §3.4–3.6)
+
+El script de construcción original no estaba en el repositorio, así que se
+reimplementó (en un contenedor descartable, leyendo solo objetos git de clones
+*blobless*, sin ejecutar código de los proyectos) y se **validó contra las 60
+líneas existentes** antes de usarlo con los 37 casos nuevos:
+
+| Campo | Coincide con el marco original |
+|---|---|
+| `vulnerable_commit`, `fixed_commit`, `cwe_osv` | 60/60 |
+| `exploit_test_cmd`, `baseline_test_cmd`, `install_cmds`, `test_files` | 60/60 |
+| `fix_spans_single_unit`, `fix_scope` | 60/60 |
+| `target_unit` | 56/60 |
+| Overrides de tests ya aplicados (`corpus/test_overrides/`) | 7/7 (idénticos salvo CRLF del árbol de trabajo en Windows) |
+
+Las 4 diferencias de `target_unit`: CVE-2024-9701 (fijado a mano, §3.5),
+CVE-2025-61765 y CVE-2025-61920 (empate de peso entre funciones; el marco
+original no siguió un desempate reconocible) y CVE-2024-53865 (el marco tomó
+la función externa `logged_api_call` y no la anidada de mayor peso). Al
+reimplementar se explicitaron algunos detalles del §3.5 que el texto no
+decía:
+
+- un *hunk* se asigna a la función (o sentencia) que contiene **todo** su
+  rango en la versión vulnerable; uno que se sale de la función (p. ej. por
+  líneas en blanco) queda sin unidad;
+- se ignoran los *hunks* que solo tocan `import`, **comentarios o líneas en
+  blanco**;
+- una inserción pura que no cae dentro de una sentencia vulnerable se ubica
+  por la versión corregida (así se reconoce una constante de módulo nueva:
+  "función + constante");
+- empate de peso: gana la primera unidad en el orden del diff.
+
+Entre los 35 casos nuevos hay un único empate: CVE-2023-25577 (werkzeug),
+donde `MultiPartParser.parse` (formparser.py) empata con dos métodos de
+`sansio/multipart.py`. Se tomó el primero.
+
+Campos de las líneas nuevas:
+
+- `cwe` = primer CWE de OSV, en el orden de OSV. Ya no se filtra por Top 10.
+  `cwe_osv` guarda la lista completa y `owasp` = `[]`. Cuatro casos tienen
+  dos CWE: CVE-2023-47163 (400, 674 → CWE-400), CVE-2024-52804 (400, 770 →
+  CWE-400), CVE-2024-56326 (1336, 693 → CWE-1336) y CVE-2025-24359 (134,
+  749 → CWE-134). CVE-2023-29483 no trae CWE con su id CVE en OSV; se tomó
+  del alias GHSA-3rq5-2g8h-59hc, igual que en el §3.2.
+- `vulnerable_commit` = **primer padre** del arreglo en todos los casos.
+  Excepción documentada: el `meta_override` de Vul4Py para CVE-2024-53861
+  (pyjwt) cambia el commit vulnerable a `1570e708`, pero ese commit no está en
+  el repositorio público (`upload-pack: not our ref`). Se usó el primer padre
+  (`783f324e`) y el caso **reproduce** igual.
+- `fix_scope`: `cross-file` si el arreglo toca más de un archivo de código
+  no-test; `intra-function` si `fix_spans_single_unit`; si no,
+  `inter-function`.
+- Overrides de tests de Vul4Py, ya aplicados en
+  `corpus/test_overrides/<id>/` (leídos de los objetos git de Vul4Py): 7
+  casos nuevos (CVE-2021-32839, CVE-2023-30608, CVE-2024-53848,
+  CVE-2024-53861, CVE-2025-48994, CVE-2025-53365, CVE-2025-62727).
+- `cwe_names.json`: se agregaron los nombres oficiales de MITRE (CSV 1000,
+  descargado de nuevo) de los 25 CWE nuevos. No se modificó ninguna clave
+  existente (51 en total). `run_eval` los usa para el mensaje del hallazgo
+  oráculo.
+
+### 15.3 Candidatos y exclusiones
+
+De los 37 candidatos se excluyeron **2**, ambos porque **el arreglo no toca
+código Python** (mismo motivo que CVE-2024-34061 en el §3.3):
+
+| Caso | Motivo |
+|---|---|
+| CVE-2024-27454 (ijl/orjson) | El arreglo modifica la biblioteca C `include/yyjson/yyjson.c`/`.h`, que viene incluida en el proyecto, más un `.patch`. No cambia ningún `.py` que no sea test. |
+| CVE-2025-6176 (google/brotli) | El arreglo modifica la extensión C `python/_brotli.c`. Además, OSV responde 404 para el id CVE; su CWE (CWE-400) figura en el §3.2. |
+
+**Marco SAST: 95 casos** (60 + 35). Composición de los 35 nuevos:
+`intra-function` 13, `inter-function` 10, `cross-file` 12.
+
+### 15.4 Reproducción de los 35 nuevos
+
+Se usó el mismo criterio (§5.1), la misma calibración (§5.4) y el mismo
+entorno (§5.5). Se corrió en 4 contenedores descartables
+`mendra-corpus-sast-r{0..3}` con
+`python -m eval.reproduce --track sast --cases <35 ids> --resume`, con el
+backend montado solo lectura, los volúmenes `mendra_eval_ws` y
+`mendra_pipcache`, y `out/` y `corpus/` con escritura. Los veredictos se
+agregaron a `out/reproduce_sast.jsonl`; la salida de cada contenedor está en
+`out/repro_ext_r{0..3}.log`.
+
+**Reproducen 20 de 35.** Descartes (15):
+
+| Caso | Repositorio | Causa |
+|---|---|---|
+| CVE-2023-26302 | markdown-it-py | La base sale con 3 (INTERNALERROR): `benchmarking/conftest.py` registra un hook de `pytest-benchmark`, que no está instalado |
+| CVE-2024-37891 | urllib3 | El exploit falla en `fixed`: la versión de `flaky` que fijan los requirements de desarrollo importa `_pytest.runner.call_runtest_hook`, que ya no existe en pytest 8 |
+| CVE-2024-47874 | starlette | El `conftest.py` importa `multipart`, y la dependencia transitiva `python-multipart` emite un `PendingDeprecationWarning` que `filterwarnings = error` convierte en error (sale con 4 en ambas versiones; es la misma causa que starlette/black en el §9) |
+| CVE-2024-53848 | check-jsonschema | `DeprecationWarning` de `click.utils.LazyFile` (Click ≥ 8.2) convertido en error al recolectar (sale con 2) |
+| CVE-2024-53981 | python-multipart | Los tests importan `yaml`, que no figura en las dependencias de test declaradas (sale con 2) |
+| CVE-2024-56201 | jinja | Los 4 tests del exploit que ejercitan el arreglo fallan también en `fixed`. La calibración los excluye y lo que queda pasa en `vulnerable` (0) |
+| CVE-2024-56326 | jinja | Ídem (2 tests excluidos) |
+| CVE-2025-27516 | jinja | Ídem (2 tests excluidos) |
+| CVE-2025-10157 | picklescan | El exploit importa `tkinter`, y la imagen no tiene `libtk8.6.so` (sale con 2) |
+| CVE-2025-48994 | signxml | Vul4Py fija `cryptography<43`, pero el paso de dependencias de test declaradas (§5.5, paso 3) vuelve a instalar cryptography 50, que ya no trae `ec.SECT163K1` (sale con 2) |
+| CVE-2025-53365 | mcp python-sdk | El exploit falla en `fixed`: `ImportError: eval_type_backport` de `pydantic._internal` (pydantic incompatible) |
+| CVE-2025-53366 | mcp python-sdk | Ídem |
+| CVE-2025-54121 | starlette | `DeprecationWarning` de `anyio.abc.BlockingPortal` convertido en error en el `conftest.py` (sale con 4) |
+| CVE-2025-62727 | starlette | `starlette.testclient` necesita `httpx`, que no se instaló (sale con 4) |
+| CVE-2025-62708 | pypdf | La base en `fixed` superó el límite de 1800 s (no se pudo calibrar) y en `vulnerable` sale con 1 |
+
+Todos los descartes son del entorno o del oráculo, no de la vulnerabilidad,
+igual que en el §9. Ninguno se corrigió a mano: hacerlo habría sido agregar
+ajustes por caso que el marco original no tuvo. Starlette pierde sus 3 casos
+y jinja también sus 3.
+
+Rareza de la calibración: en GHSA-vhmj-5q9r-mm9g (eduMFA) el resumen de
+pytest incluyó una línea `ERROR` de un log de la aplicación
+(`edumfa.lib.crypto:crypto.py:793 …`), y la calibración la agregó como un
+`--ignore=` inofensivo (la ruta no existe). El caso no salió en el sorteo,
+así que no llega a la muestra.
+
+### 15.5 Sorteo
+
+No se usó `reproduce --select`, porque reescribe `sast.jsonl` entero y
+volvería a sortear los 34 existentes. En su lugar:
+
+1. Elegibles = los 20 ids nuevos que reproducen, **en el orden del marco**
+   (líneas 61–95; en este tramo ese orden coincide con el alfabético que usa
+   `draw_sample`).
+2. `random.Random(42).sample(elegibles, 16)`, con **semilla 42**.
+3. Los 16 se agregan al final de `sast.jsonl` en el orden del marco, con
+   `exploit_test_cmd` y `baseline_test_cmd` calibrados de su veredicto (igual
+   que `--select`). Las 34 líneas existentes quedaron byte a byte iguales y en
+   su lugar.
+
+Sorteados (16):
+
+| Caso | CWE | Repositorio | Unidad objetivo | `fix_scope` |
+|---|---|---|---|---|
+| CVE-2021-32839 | CWE-400 | andialbrecht/sqlparse | `sqlparse/filters/others.py:22-29` | intra-function |
+| CVE-2023-25577 | CWE-770 | pallets/werkzeug | `src/werkzeug/formparser.py:397-455` | cross-file |
+| CVE-2023-29483 | CWE-696 | rthalley/dnspython | `dns/query.py:562-651` | cross-file |
+| CVE-2023-30608 | CWE-1333 | andialbrecht/sqlparse | `sqlparse/keywords.py:16-93` | intra-function |
+| CVE-2023-6681 | CWE-400 | latchset/jwcrypto | `jwcrypto/jwa.py:590-616` | intra-function |
+| CVE-2024-28102 | CWE-770 | latchset/jwcrypto | `jwcrypto/jwe.py:371-429` | intra-function |
+| CVE-2024-35195 | CWE-670 | psf/requests | `src/requests/adapters.py:436-540` | inter-function |
+| CVE-2024-4340 | CWE-674 | andialbrecht/sqlparse | `sqlparse/sql.py:207-216` | intra-function |
+| CVE-2024-52303 | CWE-772 | aio-libs/aiohttp | `aiohttp/web_app.py:522-559` | inter-function |
+| CVE-2024-52804 | CWE-400 | tornadoweb/tornado | `tornado/httputil.py:1065-1112` | inter-function |
+| CVE-2024-53861 | CWE-697 | jpadilla/pyjwt | `jwt/api_jwt.py:415-427` | intra-function |
+| CVE-2024-6866 | CWE-178 | corydolphin/flask-cors | `flask_cors/core.py:111-159` | cross-file |
+| CVE-2025-24359 | CWE-134 | lmfit/asteval | `asteval/asteval.py:565-591` | cross-file |
+| CVE-2025-46656 | CWE-1284 | matthewwithanm/python-markdownify | `markdownify/__init__.py:314-327` | intra-function |
+| CVE-2025-47287 | CWE-770 | tornadoweb/tornado | `tornado/httputil.py:870-916` | cross-file |
+| CVE-2025-54413 | CWE-351 | skops-dev/skops | `skops/io/_general.py:525-537` | cross-file |
+
+Reproducen pero no salieron en el sorteo (4, reserva): CVE-2023-32303
+(planet-client-python), CVE-2023-47163 (remarshal), CVE-2025-22153
+(RestrictedPython) y GHSA-vhmj-5q9r-mm9g (eduMFA).
+
+**`fix_scope` de los 16 nuevos**: `intra-function` 7, `cross-file` 6,
+`inter-function` 3 (7 con `fix_spans_single_unit = true`). **Muestra SAST
+resultante: 50 casos** (34 + 16): `cross-file` 24, `intra-function` 17,
+`inter-function` 9. Los nuevos aportan una proporción de casos de una sola
+unidad mayor que la de los 34 originales (7/16 frente a 10/34).
+
+Concentración: sqlparse suma 3 casos nuevos y jwcrypto 2. Tornado queda con 2
+en la muestra. pyjwt vuelve a la muestra con CVE-2024-53861 (CVE-2022-29217
+se había descartado, §9).
+
+### 15.6 Consecuencias para la corrida
+
+- **RAG sin cobertura de los CWE nuevos**: `app/remediation/cwe_context.json`
+  (congelado en `eval-v1`) no tiene entrada para **ninguno** de los 25 CWE
+  nuevos. En los 16 casos nuevos el prompt llega sin contexto CWE recuperado.
+  Es una diferencia real de condiciones entre las dos subpoblaciones y hay que
+  separarla en los resultados (o al menos declararla en §11). No se tocó la
+  configuración congelada.
+- Los 16 casos no están en el `first_cut` de `out/run_metadata.json`.
+  `run_eval` los agrega como casos nuevos (es reanudable) y exige que la
+  huella de la configuración congelada no haya cambiado. Sus workspaces de
+  reproducción están en el volumen `mendra_eval_ws`; si la corrida usa el
+  bind mount `backend/eval/workspaces`, `prepare` los clona de nuevo.

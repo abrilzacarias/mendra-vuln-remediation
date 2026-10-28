@@ -2296,3 +2296,70 @@ un parche que no alcanza.
   matriz ve la suite base y no el exploit; abstención vs overflow/timeout/mal
   formada; reanudación; huella congelada).
 - Suite backend: **342 passed, 3 skipped**. Frontend: `tsc --noEmit` limpio.
+
+### Extensión a 50 SAST / 30 SCA (decisión de la autora, durante la corrida)
+
+Los marcos actuales están agotados: SAST 60 candidatos → 34 reproducen; SCA
+24 → 14. Para la extensión:
+
+- **SAST +16**: los 37 casos de Vul4Py con CWE **fuera** del OWASP Top 10
+  (§3.2 del doc del corpus), construidos con el mismo método (§3.4–3.6). La
+  población deja de ser "solo Top 10" y hay que reportarla así. No se
+  rescatan descartados del marco viejo, para no elegir casos a mano.
+- **SCA +16**: avisos nuevos de PyPI en proyectos reales, con los mismos
+  criterios del §4.
+- Los casos nuevos se **agregan** a `corpus/*.jsonl` sin tocar los 34+14 del
+  primer corte. Si reproducen más de 16, se sortean con `Random(42)`.
+  `run_metadata.json` ya tiene el `first_cut`; los nuevos aparecen en
+  `appended_after_first_cut`. La configuración congelada no cambia: los CWE
+  nuevos no tienen entrada en el RAG y el prompt recibe el texto estándar
+  "(no authoritative context available…)", igual que cualquier CWE no
+  cubierto en producción.
+- **Costo conocido**: la reproducción de los candidatos corre en paralelo con
+  la corrida SAST del primer corte. El tiempo de remediación incluye la suite
+  base, así que la contención de CPU puede inflar algunos tiempos de ese
+  período. Las variables de calidad (abstención, validez, adecuación,
+  destino) no se ven afectadas.
+- **Reinstalación de entornos**: 28 de los 34 casos SAST tenían entornos
+  virtuales instalados el 26/10 con una versión anterior de `prepare`, y se
+  reinstalaron con los pins actuales (en 4 contenedores en paralelo). La
+  verdad de base se vuelve a medir en cada caso, así que un cambio de
+  entorno no puede pasar inadvertido: se vería como adecuación "no
+  verificable".
+
+### Verdad de base caída por contención de CPU → re-medición en máquina quieta
+
+En la primera pasada, 7 casos (SAST CVE-2023-32309, CVE-2024-49768,
+CVE-2025-62800; SCA pymysql, configobj, grpcio, pygments) dieron la suite base
+**roja antes del parche**, aunque en la reproducción había pasado. En pygments
+la causa está verificada: `tests/test_imports.py::test_import_time` exige
+importar en menos de 350 ms y tardó más de 1000 ms, porque la máquina corría
+al mismo tiempo la SAST, 3 `prepare` y la reproducción de los candidatos
+nuevos. Es un test de rendimiento sensible a la carga, no un efecto del
+parche.
+
+Decisión: archivar esas líneas en `out/<track>_results_contention.jsonl` (no
+se borran) y volver a medir esos casos con la máquina sin otras cargas, con la
+misma configuración congelada. Si la suite sigue roja en máquina quieta, es
+deriva de entorno y se reporta así (adecuación no verificable). En esos casos
+la matriz había mandado el parche a `publish_draft` por "test asociado falla":
+eso también era un artefacto de la contención.
+
+### Extensión SCA: resultado y dos hallazgos
+
+30 candidatos nuevos → 25 reproducen → 16 sorteados con `Random(42)`
+(detalle en el §14 del doc del corpus; los otros 9 quedan de reserva).
+
+- **Sesgo del criterio de reproducción:** 3 de los 5 candidatos que no
+  reprodujeron son bumps que **rompen** el proyecto (requests ≥ 2.32 en
+  docker-py, Pillow 10 sin `ImageDraw.textsize`, aiohttp 3.10.11 incompatible
+  con el `yarl` fijado). El criterio exige la suite verde después del bump,
+  así que el corpus SCA excluye justo los casos en que RF-VAL-01 debería
+  frenar un bump. La adecuación SCA está medida sobre bumps que se sabe que
+  no rompen; hay que declararlo como limitación.
+- **Bug del bumper (producción, no corregido por el congelamiento):**
+  `sca_bumper._find_dep_line` toma la primera línea que empieza con el nombre
+  del paquete, así que para `setuptools` agarra `setuptools-rust==1.11.1`
+  (caso certbot, que quedó fuera en la reproducción). Hay que corregirlo
+  después de Chapter VI, exigiendo un límite de nombre PEP 503 (el siguiente
+  carácter no puede ser `[A-Za-z0-9._-]`).

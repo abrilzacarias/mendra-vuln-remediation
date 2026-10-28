@@ -35,13 +35,27 @@ REASON_ES = {"scope": "fuera de alcance (GATE-02)", "rule": "regla no limpiada (
 
 def build() -> dict[str, Any]:
     sast, sca = load_results("sast"), load_results("sca")
+    meta = json.loads(METADATA_PATH.read_text(encoding="utf-8")) if METADATA_PATH.exists() else {}
     return {
-        "metadata": json.loads(METADATA_PATH.read_text(encoding="utf-8")) if METADATA_PATH.exists() else {},
+        "metadata": meta,
         "detection_context": _detection_context(sca),
         "sast": summarize_track(sast),
         "sast_by_scope": summarize_by_scope(sast),
         "sca": summarize_track(sca),
+        "subsets": {t: _subsets(rows, set(meta.get("first_cut", {}).get(t, [])))
+                    for t, rows in (("sast", sast), ("sca", sca))},
         "records": {"sast": sast, "sca": sca},
+    }
+
+
+def _subsets(rows: list[dict[str, Any]], first_cut: set[str]) -> dict[str, Any]:
+    """The extension differs from the first cut by construction (SAST: CWEs
+    outside the OWASP Top 10, none covered by the frozen RAG data), so it is
+    always shown apart before being pooled."""
+    return {
+        "first_cut": summarize_track([r for r in rows if r["id"] in first_cut]),
+        "extension": summarize_track([r for r in rows if r["id"] not in first_cut]),
+        "total": summarize_track(rows),
     }
 
 
@@ -112,8 +126,17 @@ def render(data: dict[str, Any]) -> str:
         "",
     ]
     lines += _track_section("Track SAST (parches del LLM)", data["sast"], sast=True)
+    lines += _subset_section("SAST", data["subsets"]["sast"],
+                             "La extensión SAST son casos de Vul4Py con CWE **fuera** del OWASP Top 10, "
+                             "y ninguno de sus CWE tiene contexto RAG en la configuración congelada: "
+                             "difiere del primer corte en población y en condición. Leer los subconjuntos "
+                             "por separado antes del total.")
     lines += _scope_section(data["sast_by_scope"])
     lines += _track_section("Track SCA (bumper determinista, sin LLM)", data["sca"], sast=False)
+    lines += _subset_section("SCA", data["subsets"]["sca"],
+                             "La extensión SCA usa los mismos criterios que el primer corte, con proyectos y "
+                             "avisos nuevos. El criterio de reproducción exige la suite verde después del "
+                             "bump, así que excluye los bumps que rompen el proyecto.")
     lines += _case_tables(data["records"])
     return "\n".join(lines) + "\n"
 
@@ -145,9 +168,12 @@ def _track_section(title: str, s: dict[str, Any], sast: bool) -> list[str]:
         f"| Tiempo de remediación (entrada al módulo → decisión), mediana [rango] | {_dist(s['time_to_decision_s'], ' s')} |",
         *[f"| — etapa `{k}` | {_dist(v, ' s')} |" for k, v in s["stage_s"].items()],
         "",
-        "Registrado, no reportado como variable principal: explicación no vacía "
-        f"{_count(s['secondary']['explanation_nonempty'])}, CWE declarado = CWE del caso "
-        f"{_count(s['secondary']['cwe_match'])}, confianza mediana [rango] {_dist(s['secondary']['confidence'])}.",
+        ("Registrado, no reportado como variable principal: explicación no vacía "
+         f"{_count(s['secondary']['explanation_nonempty'])}, CWE declarado = CWE del caso "
+         f"{_count(s['secondary']['cwe_match'])}, confianza mediana [rango] {_dist(s['secondary']['confidence'])}."
+         if sast else
+         "Explicación y CWE declarado: no aplican (el bumper es determinista, no hay LLM). Confianza fija "
+         f"del bumper: {_dist(s['secondary']['confidence'])}."),
         "",
         "**Destino × adecuación funcional** (parches propuestos):",
         "",
@@ -162,6 +188,21 @@ def _track_section(title: str, s: dict[str, Any], sast: bool) -> list[str]:
         lines += [f"- `{a['id']}`: {(a['reason'] or '')[:300]}" for a in s["abstention_reasons"]]
         lines.append("")
     return lines
+
+
+def _subset_section(track: str, subsets: dict[str, Any], note: str) -> list[str]:
+    names = {"first_cut": "Primer corte", "extension": "Extensión", "total": "Total"}
+    lines = [f"### {track} por subconjunto", "", note, "",
+             "| Subconjunto | Casos | Abstención | Validez sintáctica | Adecuación (sobre casos) | publish | publish_draft | discard |",
+             "|---|---|---|---|---|---|---|---|"]
+    for key, s in subsets.items():
+        d = s["destination"]
+        lines.append(
+            f"| {names[key]} | {s['cases']} | {_pct(s['abstention_rate'])} | {_pct(s['syntactic_validity'])} | "
+            f"{_pct(s['functional_adequacy'])} | {_count(d['publish'])} | {_count(d['publish_draft'])} | "
+            f"{_count(d['discard'])} |"
+        )
+    return lines + [""]
 
 
 def _scope_section(by_scope: dict[str, Any]) -> list[str]:
