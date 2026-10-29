@@ -39,3 +39,19 @@ def test_get_merge_request(mock_get):
     # trailing slash should be stripped
     url = mock_get.call_args.args[0]
     assert url == "https://gitlab.example.com/api/v4/projects/42/merge_requests/7"
+
+
+@patch("app.vcs.gitlab.httpx.put")
+def test_merge_merge_request_uses_oauth_bearer_and_sha(mock_put):
+    mock_put.return_value = MagicMock(status_code=200, json=lambda: {"state": "merged"})
+    mock_put.return_value.raise_for_status = MagicMock()
+
+    client = GitLabClient(base_url="https://gitlab.example.com", oauth_token="oauth-abc")
+    client.merge_merge_request(project_id=42, mr_iid=7, sha="deadbeef")
+
+    url = mock_put.call_args.args[0]
+    assert url == "https://gitlab.example.com/api/v4/projects/42/merge_requests/7/merge"
+    headers = mock_put.call_args.kwargs["headers"]
+    assert headers["Authorization"] == "Bearer oauth-abc"
+    assert "PRIVATE-TOKEN" not in headers
+    assert mock_put.call_args.kwargs["json"] == {"sha": "deadbeef"}

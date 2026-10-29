@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, object_session
 
@@ -14,7 +15,7 @@ from app.api.auth import current_user
 from app.api.dashboard import _humanize_relative  # reuse Spanish relative time
 from app.core.database import get_db
 from app.core.owasp import OWASP_CATEGORIES, classify_cwe
-from app.core.telemetry import discard_reason
+from app.core.telemetry import discard_reason, log_event
 from app.models.event_log import EventLog
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
@@ -59,6 +60,7 @@ def list_findings(
     owasp_category: str | None = Query(None, description="A01..A10 or A00"),
     patch_state: str | None = Query(None, description="none|proposed|validated|published"),
     search: str | None = None,
+    false_positives: bool = Query(False, description="list findings ruled false positive instead of open ones"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -68,9 +70,12 @@ def list_findings(
     if repository_id:
         q = q.filter(Finding.repository_id == repository_id)
 
-    # Only show open-ish states by default (not resolved/discarded) unless caller
-    # explicitly asks for everything by passing state.
-    q = q.filter(Finding.state.in_([FindingState.pending, FindingState.referred_to_review]))
+    # Open findings by default; the false-positive view is the only way back to
+    # findings a reviewer ruled out, so it gets its own switch.
+    if false_positives:
+        q = q.filter(Finding.state == FindingState.false_positive)
+    else:
+        q = q.filter(Finding.state.in_([FindingState.pending, FindingState.referred_to_review]))
 
     if severity:
         sev_enum = _SEVERITY_LOOKUP.get(severity.lower())
@@ -216,6 +221,8 @@ def get_finding(
         **base,
         repository_id=f.repository_id,
         scan_run_id=f.scan_run_id,
+        branch=f.scan_run.branch if f.scan_run else None,
+        false_positive=f.state == FindingState.false_positive,
         cwe_name=f.cwe_name,
         code_snippet=None,  # not persisted; worker reads from a tmpdir that is cleaned
         code_snippet_start=max(1, f.start_line - 4),
@@ -224,6 +231,69 @@ def get_finding(
             for e in history
         ],
         latest_patch=_patch_to_detail(latest_patch) if latest_patch else None,
+    )
+
+
+class _FalsePositiveBody(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+@router.post("/findings/{finding_id}/false-positive", status_code=200)
+def mark_false_positive(
+    finding_id: str,
+    body: _FalsePositiveBody | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Reviewer verdict: the engine was wrong. Every finding with the same
+    fingerprint in the repo takes the verdict, and RF-GATE-01 keeps later
+    scans of that code away from the LLM."""
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    if any(p.state == PatchState.published for p in f.patches):
+        # The MR would stay open in GitLab, contradicting the verdict.
+        raise HTTPException(status_code=409, detail="Close the open MR in GitLab before marking it a false positive")
+
+    for same in _same_fingerprint(db, f):
+        same.state = FindingState.false_positive
+    log_event(db, "finding", f.id, "finding_marked_false_positive", {
+        "actor_user_id": user.id, "actor_username": user.username,
+        "reason": (body.reason if body else None) or "",
+    })
+    db.commit()
+    return {"status": "false_positive", "finding_id": f.id}
+
+
+@router.delete("/findings/{finding_id}/false-positive", status_code=200)
+def unmark_false_positive(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    f = db.get(Finding, finding_id)
+    if not f:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    if f.state != FindingState.false_positive:
+        raise HTTPException(status_code=409, detail="Finding is not marked as a false positive")
+
+    for same in _same_fingerprint(db, f):
+        if same.state == FindingState.false_positive:
+            same.state = FindingState.referred_to_review if same.patches else FindingState.pending
+    log_event(db, "finding", f.id, "finding_unmarked_false_positive", {
+        "actor_user_id": user.id, "actor_username": user.username,
+    })
+    db.commit()
+    return {"status": "open", "finding_id": f.id}
+
+
+def _same_fingerprint(db: Session, f: Finding) -> list[Finding]:
+    if not f.fingerprint:
+        return [f]
+    return (
+        db.query(Finding)
+        .filter(Finding.repository_id == f.repository_id, Finding.fingerprint == f.fingerprint)
+        .all()
     )
 
 
@@ -255,27 +325,18 @@ def _finding_to_list_item(f: Finding) -> FindingListItem:
 def _patch_state_summary(f: Finding) -> FindingPatchSummary:
     latest = sorted(f.patches, key=lambda p: p.created_at, reverse=True) if f.patches else []
     if not latest:
-        return FindingPatchSummary(state="none", label="Sin parche")
+        return FindingPatchSummary(state="none")
     p = latest[0]
-    if p.state == PatchState.published:
-        return FindingPatchSummary(
-            state="published",
-            mr_iid=p.published_mr_iid,
-            label=f"PR #{p.published_mr_iid} abierto" if p.published_mr_iid else "PR publicado",
-        )
-    if p.state == PatchState.validated:
-        return FindingPatchSummary(state="validated", label="● Parche listo")
-    if p.state == PatchState.proposed:
-        return FindingPatchSummary(state="proposed", label="◌ Generando…")
-    if p.state == PatchState.rejected or p.state == PatchState.discarded:
-        return FindingPatchSummary(state="rejected", label="Sin parche")
-    return FindingPatchSummary(state="none", label="Sin parche")
+    return FindingPatchSummary(
+        state=p.state.value, mr_iid=p.published_mr_iid, draft=p.mr_draft,
+        duplicate=p.superseded_by_patch_id is not None,
+    )
 
 
 def _patch_state_matches(summary_state: str, filter_value: str) -> bool:
     fv = filter_value.lower()
     if fv in ("none", "no_patch", "sin_parche"):
-        return summary_state in ("none", "rejected")
+        return summary_state in ("none", "rejected", "discarded")
     return summary_state == fv
 
 
@@ -303,6 +364,17 @@ def _patch_to_detail(p: Patch) -> PatchDetail:
         gate02_out_of_scope_paths=p.gate02_out_of_scope_paths,
         discard_reason=discard_reason(session, p) if (session := object_session(p)) else None,
         published_mr_iid=p.published_mr_iid,
+        mr_draft=p.mr_draft,
+        duplicate_of_finding_id=_original_finding_id(session, p),
         published_at=p.published_at,
         created_at=p.created_at,
     )
+
+
+def _original_finding_id(session: Session | None, p: Patch) -> str | None:
+    # RF-GATE-01 duplicates carry no code of their own; the dashboard sends the
+    # reviewer to the finding whose patch actually holds the fix.
+    if not session or not p.superseded_by_patch_id:
+        return None
+    original = session.get(Patch, p.superseded_by_patch_id)
+    return original.finding_id if original else None

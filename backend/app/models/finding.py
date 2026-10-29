@@ -28,6 +28,11 @@ class FindingState(str, Enum):
     referred_to_review = "referred_to_review"
     published = "published"
     resolved = "resolved"
+    # Reviewer verdict, applied to every finding sharing the fingerprint so
+    # later scans of the same code are suppressed by RF-GATE-01.
+    false_positive = "false_positive"
+    # Same fingerprint as a finding whose patch is still in flight (RF-GATE-01).
+    duplicate = "duplicate"
 
 
 class Finding(Base, TimestampMixin):

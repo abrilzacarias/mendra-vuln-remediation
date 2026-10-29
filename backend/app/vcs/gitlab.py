@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import httpx
 import structlog
 
@@ -9,12 +11,22 @@ log = structlog.get_logger()
 class GitLabClient:
     """Minimal GitLab REST client (RF-PR-01 precursor): only what Increment 2 needs — MR comments."""
 
-    def __init__(self, base_url: str | None = None, token: str | None = None, timeout: float = 15.0):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        timeout: float = 15.0,
+        oauth_token: str | None = None,
+    ):
         self.base_url = (base_url or settings.gitlab_url).rstrip("/")
         self.token = token or settings.gitlab_token
+        self.oauth_token = oauth_token
         self.timeout = timeout
 
     def _headers(self) -> dict[str, str]:
+        # GitLab only accepts OAuth tokens as a Bearer header, never as PRIVATE-TOKEN.
+        if self.oauth_token:
+            return {"Authorization": f"Bearer {self.oauth_token}", "Content-Type": "application/json"}
         return {"PRIVATE-TOKEN": self.token, "Content-Type": "application/json"}
 
     def post_mr_note(self, project_id: int | str, mr_iid: int, body: str) -> dict:
@@ -79,3 +91,34 @@ class GitLabClient:
         resp = httpx.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
         resp.raise_for_status()
         return resp.json()
+
+    def update_merge_request(self, project_id: int | str, mr_iid: int, **fields) -> dict:
+        url = f"{self.base_url}/api/v4/projects/{project_id}/merge_requests/{mr_iid}"
+        resp = httpx.put(url, headers=self._headers(), json=fields, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def merge_merge_request(self, project_id: int | str, mr_iid: int, sha: str) -> dict:
+        """`sha` makes GitLab refuse (409) if the source branch moved since the
+        caller last read the MR, instead of merging commits nobody looked at."""
+        url = f"{self.base_url}/api/v4/projects/{project_id}/merge_requests/{mr_iid}/merge"
+        log.info("gitlab.merge_mr", project_id=project_id, mr_iid=mr_iid)
+        resp = httpx.put(url, headers=self._headers(), json={"sha": sha}, timeout=self.timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def has_open_mr_from(self, project_id: int | str, source_branch: str) -> bool:
+        url = f"{self.base_url}/api/v4/projects/{project_id}/merge_requests"
+        resp = httpx.get(
+            url, headers=self._headers(),
+            params={"state": "opened", "source_branch": source_branch}, timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return bool(resp.json())
+
+    def delete_branch(self, project_id: int | str, branch: str) -> None:
+        """No-op when the branch does not exist."""
+        url = f"{self.base_url}/api/v4/projects/{project_id}/repository/branches/{quote(branch, safe='')}"
+        resp = httpx.delete(url, headers=self._headers(), timeout=self.timeout)
+        if resp.status_code != 404:
+            resp.raise_for_status()

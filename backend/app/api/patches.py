@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+
+import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -11,10 +14,13 @@ from app.api.auth import current_user
 from app.api.dashboard import _check_state_for, _humanize_relative  # noqa: F401
 from app.api.findings import _patch_to_detail
 from app.core.database import get_db
-from app.core.telemetry import log_event
-from app.models.finding import Finding
+from app.core.gitlab_oauth import fresh_access_token
+from app.core.telemetry import discard_reason, log_event
+from app.models.finding import Finding, FindingState
 from app.models.patch import Patch, PatchState
+from app.models.repository import Repository
 from app.models.user import User
+from app.vcs.gitlab import GitLabClient
 from app.schemas.dashboard import (
     PatchDetail,
     PullRequestDetail,
@@ -53,7 +59,8 @@ def approve_and_publish_patch(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
-    """Human reviewer approves a `needs_review` patch for publication.
+    """Human reviewer approves a `needs_review` patch for publication, or
+    overrides a discarded one ("open it anyway").
 
     Flips state to `validated` SYNCHRONOUSLY inside this request (so a
     second concurrent click sees the wrong state and gets 409), then
@@ -62,14 +69,20 @@ def approve_and_publish_patch(
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
-    if p.state != PatchState.needs_review:
+    previous_state = p.state
+    overriding = previous_state in (PatchState.rejected, PatchState.discarded)
+    if previous_state != PatchState.needs_review and not overriding:
         raise HTTPException(
             status_code=409,
             detail=f"Patch is in state '{p.state.value}', not 'needs_review'",
         )
+    if overriding and not (p.can_fix and p.fixed_code):
+        # can_fix=false / LLM failure: there is no code to open an MR with.
+        raise HTTPException(status_code=409, detail="Patch has no proposed code to publish")
 
+    override_reason = (discard_reason(db, p) or "") if overriding else None
     p.state = PatchState.validated
-    log_event(db, "patch", patch_id, "patch_approved_by_human", {
+    log_event(db, "patch", patch_id, "patch_discard_overridden_by_human" if overriding else "patch_approved_by_human", {
         "actor_user_id": user.id,
         "actor_username": user.username,
     })
@@ -80,11 +93,20 @@ def approve_and_publish_patch(
     from app.worker.tasks import publish_single_patch_task
 
     try:
-        publish_single_patch_task.delay(patch_id=patch_id, actor_user_id=user.id)
+        if overriding:
+            # The gates did not back this patch, so it can only land as a Draft
+            # carrying the discard reason — a human still has to mark it ready.
+            publish_single_patch_task.delay(
+                patch_id=patch_id, actor_user_id=user.id, draft=True,
+                override_reason=override_reason, actor_username=user.username,
+                restore_state=previous_state.value,
+            )
+        else:
+            publish_single_patch_task.delay(patch_id=patch_id, actor_user_id=user.id)
     except Exception as exc:
         # Broker is down — roll the state back so the reviewer can retry
         # instead of being stuck with a `validated` patch nobody will touch.
-        p.state = PatchState.needs_review
+        p.state = previous_state
         log_event(db, "patch", patch_id, "patch_publish_enqueue_failed", {
             "actor_user_id": user.id, "error": str(exc),
         })
@@ -126,6 +148,175 @@ def discard_patch(
     return {"status": "discarded", "patch_id": patch_id}
 
 
+class _MergeBody(BaseModel):
+    remove_draft: bool = False
+
+
+_DRAFT_PREFIX = re.compile(r"^\s*(draft:|\[draft\]|\(draft\))\s*", re.IGNORECASE)
+
+
+@router.post("/patches/{patch_id}/merge", status_code=200)
+def merge_patch_mr(
+    patch_id: str,
+    body: _MergeBody | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer merges the MR Mendra opened, without leaving the dashboard.
+
+    Invariant 2 still holds: the fix lands through its MR and a person triggers
+    it. The call uses the reviewer's own OAuth token, not the admin token, so
+    GitLab enforces their permissions, protected branches and approval rules,
+    and its audit log names the reviewer rather than Mendra.
+    """
+    p, repo = _patch_with_open_mr(db, patch_id)
+    project_id = repo.gitlab_project_id
+    mr_iid = p.published_mr_iid
+    client = GitLabClient(oauth_token=fresh_access_token(db, user))
+    try:
+        mr = client.get_merge_request(project_id, mr_iid)
+        if mr.get("state") == "merged":
+            # Merged in GitLab but the webhook hasn't landed yet.
+            _mark_mr_merged(db, repo.id, mr_iid, user)
+            return {"status": "merged", "mr_iid": mr_iid}
+        if mr.get("state") != "opened":
+            raise HTTPException(status_code=409, detail=f"MR !{mr_iid} is {mr.get('state')}")
+
+        if _is_draft(mr):
+            # A draft means RF-VAL-02 did not back the patch; un-drafting must be explicit.
+            if not (body and body.remove_draft):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "draft", "message": f"MR !{mr_iid} is a draft"},
+                )
+            _remove_draft(db, client, project_id, mr, repo.id, user)
+
+        client.merge_merge_request(project_id, mr_iid, sha=mr["sha"])
+    except httpx.HTTPStatusError as exc:
+        raise _gitlab_error(exc, mr_iid) from exc
+    except httpx.RequestError as exc:
+        log.error("patches.merge_unreachable", patch_id=patch_id, error=str(exc))
+        raise HTTPException(status_code=502, detail="GitLab is unreachable") from exc
+
+    _mark_mr_merged(db, repo.id, mr_iid, user)
+    return {"status": "merged", "mr_iid": mr_iid}
+
+
+@router.post("/patches/{patch_id}/ready", status_code=200)
+def mark_patch_mr_ready(
+    patch_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer promotes a Draft MR to a regular one, without merging.
+    Same reviewer-token rule as merge, so GitLab records who vouched for it."""
+    p, repo = _patch_with_open_mr(db, patch_id)
+    project_id = repo.gitlab_project_id
+    mr_iid = p.published_mr_iid
+    client = GitLabClient(oauth_token=fresh_access_token(db, user))
+    try:
+        mr = client.get_merge_request(project_id, mr_iid)
+        if mr.get("state") != "opened":
+            raise HTTPException(status_code=409, detail=f"MR !{mr_iid} is {mr.get('state')}")
+        if _is_draft(mr):
+            _remove_draft(db, client, project_id, mr, repo.id, user)
+        else:
+            # Un-drafted directly in GitLab; just catch the mirror up.
+            _set_mr_draft(db, repo.id, mr_iid, False)
+            db.commit()
+    except httpx.HTTPStatusError as exc:
+        raise _gitlab_error(exc, mr_iid) from exc
+    except httpx.RequestError as exc:
+        log.error("patches.ready_unreachable", patch_id=patch_id, error=str(exc))
+        raise HTTPException(status_code=502, detail="GitLab is unreachable") from exc
+
+    return {"status": "ready", "mr_iid": mr_iid}
+
+
+def _patch_with_open_mr(db: Session, patch_id: str) -> tuple[Patch, Repository]:
+    p = db.get(Patch, patch_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    if p.state != PatchState.published or p.published_mr_iid is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Patch is in state '{p.state.value}', it has no open MR",
+        )
+    repo = db.get(Repository, p.finding.repository_id)
+    if not repo or not repo.gitlab_project_id:
+        raise HTTPException(status_code=409, detail="Repository has no GitLab project id")
+    return p, repo
+
+
+def _is_draft(mr: dict) -> bool:
+    return bool(mr.get("draft") or mr.get("work_in_progress"))
+
+
+def _remove_draft(
+    db: Session, client: GitLabClient, project_id: int, mr: dict, repository_id: str, user: User,
+) -> None:
+    # GitLab has no draft flag in the API: the status comes from the title prefix.
+    client.update_merge_request(project_id, mr["iid"], title=_DRAFT_PREFIX.sub("", mr["title"]))
+    for p in _set_mr_draft(db, repository_id, mr["iid"], False):
+        log_event(db, "patch", p.id, "patch_draft_removed_by_human", {
+            "actor_user_id": user.id, "actor_username": user.username, "mr_iid": mr["iid"],
+        })
+    db.commit()
+
+
+def _set_mr_draft(db: Session, repository_id: str, mr_iid: int, draft: bool) -> list[Patch]:
+    patches = (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repository_id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+    for p in patches:
+        p.mr_draft = draft
+    return patches
+
+
+def _gitlab_error(exc: httpx.HTTPStatusError, mr_iid: int) -> HTTPException:
+    status = exc.response.status_code
+    try:
+        message = exc.response.json().get("message") or exc.response.text
+    except ValueError:
+        message = exc.response.text
+    log.warning("patches.merge_rejected", mr_iid=mr_iid, status=status, message=str(message)[:300])
+    if status == 401:
+        return HTTPException(status_code=401, detail="GitLab session expired, log in again")
+    if status == 403:
+        return HTTPException(status_code=403, detail=f"GitLab does not allow you to merge !{mr_iid}")
+    if status == 409:
+        return HTTPException(status_code=409, detail=f"MR !{mr_iid} changed since it was read, review it again")
+    if status in (405, 406, 422):
+        # Not mergeable: conflicts, failing pipeline, missing approvals, still checking.
+        return HTTPException(status_code=409, detail=f"GitLab cannot merge !{mr_iid}: {message}")
+    return HTTPException(status_code=502, detail=f"GitLab error {status}")
+
+
+def _mark_mr_merged(db: Session, repository_id: str, mr_iid: int, user: User) -> None:
+    # Same transition as the `merge_request` webhook (webhooks._handle_mr_merged);
+    # whichever lands second finds nothing `published` and is a no-op.
+    patches = (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repository_id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+    for p in patches:
+        if p.state != PatchState.published:
+            continue
+        p.state = PatchState.merged
+        # The fix is in the target branch: the finding stops counting as open
+        # and feeds the dashboard's resolved-in-30-days figure.
+        p.finding.state = FindingState.resolved
+        log_event(db, "patch", p.id, "patch_merged_by_human", {
+            "actor_user_id": user.id, "actor_username": user.username, "mr_iid": mr_iid,
+        })
+    db.commit()
+
+
 _SEVERITY_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "INFO": 0}
 
 
@@ -150,7 +341,7 @@ def list_pull_requests(
     elif state == "merged":
         q = q.filter(Patch.state == PatchState.merged)
     elif state == "closed":
-        q = q.filter(Patch.state == PatchState.rejected)
+        q = q.filter(Patch.state == PatchState.closed)
     # For "all" we do not filter.
 
     q = q.order_by(Patch.published_at.desc().nulls_last(), Patch.created_at.desc())
@@ -215,7 +406,7 @@ def _summarize_group(key: str | int, anchor: Patch, group: list[Patch]) -> PullR
 def _pr_state(p: Patch) -> str:
     if p.state == PatchState.merged:
         return "merged"
-    if p.state in (PatchState.rejected, PatchState.discarded):
+    if p.state == PatchState.closed:
         return "closed"
     return "opened"
 
@@ -223,16 +414,16 @@ def _pr_state(p: Patch) -> str:
 @router.get("/pull-requests/{mr_iid}", response_model=PullRequestDetail)
 def get_pull_request(
     mr_iid: int,
+    repository_id: str | None = None,
     db: Session = Depends(get_db),
     _: User = Depends(current_user),
 ):
-    """Detail view for one GitLab MR: every Patch that shares `published_mr_iid`."""
-    patches = (
-        db.query(Patch)
-        .filter(Patch.published_mr_iid == mr_iid)
-        .order_by(Patch.created_at.asc())
-        .all()
-    )
+    """Detail view for one GitLab MR: every Patch that shares `published_mr_iid`.
+    MR iids are only unique per project, so the repository narrows the match."""
+    q = db.query(Patch).join(Finding, Patch.finding_id == Finding.id).filter(Patch.published_mr_iid == mr_iid)
+    if repository_id:
+        q = q.filter(Finding.repository_id == repository_id)
+    patches = q.order_by(Patch.created_at.asc()).all()
     if not patches:
         raise HTTPException(status_code=404, detail=f"No patches published to MR #{mr_iid}")
 
@@ -286,6 +477,9 @@ def get_pull_request(
         cwes=cwes,
         created_at=anchor.created_at,
         published_at=anchor.published_at,
+        draft=anchor.mr_draft,
+        target_branch=anchor.finding.scan_run.branch if anchor.finding else None,
+        web_url=_mr_web_url(anchor, mr_iid),
         branch_hint=branch_hint,
         severity_breakdown=severity_breakdown,
         fixes=fixes,
@@ -309,3 +503,17 @@ def _patch_to_fix_item(p: Patch) -> PullRequestFixItem:
         gate02_rule_cleared=p.gate02_rule_cleared,
         confidence=p.confidence or 0.0,
     )
+
+
+def _mr_web_url(anchor: Patch, mr_iid: int) -> str | None:
+    """Browser-facing MR link. The repo URL is the clone URL (internal host,
+    maybe a deploy token), so only its project path is reused."""
+    from urllib.parse import urlparse
+
+    from app.core.config import settings
+
+    repo = anchor.finding.scan_run.repository if anchor.finding else None
+    if not repo:
+        return None
+    path = urlparse(repo.url).path.strip("/").removesuffix(".git")
+    return f"{settings.gitlab_public_url.rstrip('/')}/{path}/-/merge_requests/{mr_iid}" if path else None

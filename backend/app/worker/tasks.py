@@ -1,5 +1,6 @@
 import shutil
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -238,6 +239,13 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                  config.model_override)
 
         active_fingerprints = _load_active_fingerprints(session, repository_id)
+        false_positive_fingerprints = {
+            fp for (fp,) in session.query(Finding.fingerprint).filter(
+                Finding.repository_id == repository_id,
+                Finding.state == FindingState.false_positive,
+                Finding.fingerprint.isnot(None),
+            )
+        }
         session.expunge_all()
 
     # RF-LLM-01: honor the per-repo output language. Falls back to english
@@ -255,6 +263,11 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
              active_fingerprints=len(active_fingerprints))
 
     for finding in kept:
+        # RF-GATE-01: a reviewer already ruled this code a false positive.
+        if finding.fingerprint in false_positive_fingerprints:
+            _mark_repeat_false_positive(finding.id)
+            continue
+
         # RF-GATE-01: skip LLM inference if we already have an in-flight patch
         # for the same bug (another scan on an unmerged commit, or a reviewer
         # hasn't acted on `needs_review` yet). This prevents duplicate MRs and
@@ -472,6 +485,16 @@ def _load_active_fingerprints(session, repository_id: str) -> dict[str, str]:
     return active
 
 
+def _mark_repeat_false_positive(finding_id: str) -> None:
+    with get_session() as session:
+        f = session.get(Finding, finding_id)
+        if not f:
+            return
+        f.state = FindingState.false_positive
+        log_event(session, "finding", finding_id, "finding_suppressed_false_positive", {})
+        session.commit()
+
+
 def _save_duplicate(finding: Finding, previous_patch_id: str) -> None:
     """Create a marker Patch for a finding whose bug already has an active
     patch chain. Keeps the Finding row (we still need to know the bug is
@@ -498,7 +521,9 @@ def _save_duplicate(finding: Finding, previous_patch_id: str) -> None:
         })
         f = session.get(Finding, finding.id)
         if f is not None:
-            f.state = FindingState.referred_to_review
+            # Not an open finding of its own: the canonical one already carries
+            # the patch, so lists and counts show the bug once.
+            f.state = FindingState.duplicate
         session.commit()
 
 
@@ -598,7 +623,19 @@ def _publish_patches_as_prs(
     counts = {"opened": 0, "skipped": 0, "failed": 0}
 
     if not mr_context or not mr_context.get("gitlab_project_id"):
-        log.info("publish.skipped", reason="no mr_context")
+        # Push-triggered scans have no MR to publish against. Hand the
+        # approved patches to a human (RF-VAL-02) instead of leaving them in
+        # the transient `validated` state, which the dashboard shows as
+        # "publishing" forever.
+        with get_session() as session:
+            stranded = [
+                p.id for p in session.query(Patch).join(Finding, Patch.finding_id == Finding.id)
+                .filter(Finding.scan_run_id == scan_run_id, Patch.state == PatchState.validated)
+            ]
+        for patch_id in stranded:
+            _mark_needs_review(patch_id, reason="scan has no merge request to publish against")
+        counts["skipped"] = len(stranded)
+        log.info("publish.skipped", reason="no mr_context", handed_to_review=len(stranded))
         return counts
 
     from app.vcs.gitlab import GitLabClient
@@ -657,7 +694,7 @@ def _publish_patches_as_prs(
         try:
             mr_iid = _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_path)
             for c in batch:
-                _mark_published(c["patch_id"], mr_iid)
+                _mark_published(c["patch_id"], mr_iid, draft=bool(c.get("draft")))
             counts["opened"] += 1
             log.info("publish.opened_sca_batch", file=file_path, count=len(batch), mr_iid=mr_iid)
         except Exception as exc:
@@ -672,7 +709,7 @@ def _publish_patches_as_prs(
     for c in individual:
         try:
             mr_iid = _publish_individual_patch(client, project_id, base_branch, c, repo_path)
-            _mark_published(c["patch_id"], mr_iid)
+            _mark_published(c["patch_id"], mr_iid, draft=bool(c.get("draft")))
             counts["opened"] += 1
             log.info("publish.opened", patch_id=c["patch_id"], mr_iid=mr_iid)
         except Exception as exc:
@@ -687,7 +724,9 @@ def _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_p
     """Combine all SCA patches for one manifest into a single MR."""
     import hashlib
 
-    original = (Path(repo_path) / file_path).read_text(encoding="utf-8", errors="replace")
+    # Bytes, not read_text: universal-newline decoding would drop CRLF and the
+    # MR would rewrite every line ending of a CRLF file.
+    original = (Path(repo_path) / file_path).read_bytes().decode("utf-8", errors="replace")
 
     # Apply bumps in reverse line order so earlier splices never shift later line numbers
     patched = original
@@ -723,53 +762,73 @@ def _publish_sca_batch(client, project_id, base_branch, file_path, batch, repo_p
     draft = bool(batch[0].get("draft"))
     description = "\n".join(([_draft_notice(batch[0])] if draft else []) + body_lines)
 
-    client.create_commit_on_new_branch(
-        project_id=project_id,
-        branch=branch_name,
-        start_branch=base_branch,
-        commit_message=commit_msg,
-        file_path=file_path,
-        file_content=patched,
-    )
-    mr = client.open_merge_request(
-        project_id=project_id,
-        source_branch=branch_name,
-        target_branch=base_branch,
+    mr = _commit_and_open_mr(
+        client, project_id, branch_name, base_branch, commit_msg, file_path, patched,
         title=_mr_title(f"[Mendra] Bump {len(batch)} vulnerable deps in {file_path}", draft),
         description=description,
-        labels=[DRAFT_LABEL] if draft else None,
+        labels=[_draft_label(batch[0])] if draft else None,
     )
     return mr.get("iid")
 
 
+def _commit_and_open_mr(
+    client, project_id, branch, base_branch, commit_message, file_path, file_content, **mr_fields,
+) -> dict:
+    """Branch names are deterministic per patch, so an attempt that created the
+    branch but failed to open the MR left a branch every retry then collides
+    with. Clear such an orphan first, and clean up after a failed MR open."""
+    import httpx
+
+    if not client.has_open_mr_from(project_id, branch):
+        client.delete_branch(project_id, branch)
+    client.create_commit_on_new_branch(
+        project_id=project_id, branch=branch, start_branch=base_branch,
+        commit_message=commit_message, file_path=file_path, file_content=file_content,
+    )
+    try:
+        try:
+            return client.open_merge_request(
+                project_id=project_id, source_branch=branch, target_branch=base_branch, **mr_fields,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code >= 500:
+                raise
+            # GitLab can reject an MR on a branch created a moment ago (seen
+            # with several publishes in flight); one delayed retry clears it.
+            time.sleep(2)
+            return client.open_merge_request(
+                project_id=project_id, source_branch=branch, target_branch=base_branch, **mr_fields,
+            )
+    except Exception:
+        client.delete_branch(project_id, branch)
+        raise
+
+
 def _publish_individual_patch(client, project_id, base_branch, c, repo_path) -> int | None:
     """One SAST or secret patch → one MR (each is a semantically distinct change)."""
-    original = (Path(repo_path) / c["file_path"]).read_text(encoding="utf-8", errors="replace")
+    original = (Path(repo_path) / c["file_path"]).read_bytes().decode("utf-8", errors="replace")
     spliced = apply_patch(original, c["fixed_code"], c["unit_start"], c["unit_end"])
     branch_name = f"mendra/fix-{c['patch_id'][:8]}"
     commit_msg = f"Mendra: {c['change_summary'] or 'security fix'}"
-    client.create_commit_on_new_branch(
-        project_id=project_id,
-        branch=branch_name,
-        start_branch=base_branch,
-        commit_message=commit_msg,
-        file_path=c["file_path"],
-        file_content=spliced,
-    )
     draft = bool(c.get("draft"))
     description = _mr_description(c["explanation"], c["patch_id"])
-    mr = client.open_merge_request(
-        project_id=project_id,
-        source_branch=branch_name,
-        target_branch=base_branch,
+    mr = _commit_and_open_mr(
+        client, project_id, branch_name, base_branch, commit_msg, c["file_path"], spliced,
         title=_mr_title(f"[Mendra] {c['change_summary'] or 'security fix'}", draft),
         description=f"{_draft_notice(c)}\n\n{description}" if draft else description,
-        labels=[DRAFT_LABEL] if draft else None,
+        labels=[_draft_label(c)] if draft else None,
     )
     return mr.get("iid")
 
 
 DRAFT_LABEL = "mendra::baja-confianza"
+# A reviewer opened a patch the gates discarded; kept apart from low-confidence
+# drafts so the two populations can be filtered (and counted) separately.
+OVERRIDE_LABEL = "mendra::pese-a-descarte"
+
+
+def _draft_label(c: dict) -> str:
+    return OVERRIDE_LABEL if c.get("override_reason") is not None else DRAFT_LABEL
 
 
 def _mr_title(title: str, draft: bool) -> str:
@@ -778,6 +837,13 @@ def _mr_title(title: str, draft: bool) -> str:
 
 
 def _draft_notice(c: dict) -> str:
+    if c.get("override_reason") is not None:
+        return (
+            "> **Abierto pese al descarte.** Mendra descartó este parche "
+            f"({c['override_reason'] or 'sin motivo registrado'}) y el revisor "
+            f"`{c.get('actor_username') or 'desconocido'}` lo abrió igual como Draft. "
+            "Los controles automáticos no lo respaldan: revisalo con especial cuidado."
+        )
     confidence = c.get("confidence")
     conf = f"{confidence:.2f}" if confidence is not None else "desconocida"
     if c.get("weak_signal") == WEAK_TESTS:
@@ -802,15 +868,16 @@ def _mr_description(explanation: str, patch_id: str) -> str:
     )
 
 
-def _mark_published(patch_id: str, mr_iid: int | None) -> None:
+def _mark_published(patch_id: str, mr_iid: int | None, draft: bool = False) -> None:
     with get_session() as session:
         p = session.get(Patch, patch_id)
         if not p:
             return
         p.state = PatchState.published
         p.published_mr_iid = mr_iid
+        p.mr_draft = draft
         p.published_at = datetime.now(timezone.utc)
-        log_event(session, "patch", patch_id, "patch_published", {"mr_iid": mr_iid})
+        log_event(session, "patch", patch_id, "patch_published", {"mr_iid": mr_iid, "draft": draft})
         session.commit()
 
 
@@ -827,18 +894,37 @@ def _mark_needs_review(patch_id: str, reason: str) -> None:
         session.commit()
 
 
+def _restore_patch_state(patch_id: str, state: PatchState, reason: str) -> None:
+    with get_session() as session:
+        p = session.get(Patch, patch_id)
+        if not p:
+            return
+        p.state = state
+        log_event(session, "patch", patch_id, "patch_override_publish_failed", {"reason": reason})
+        session.commit()
+
+
 # ── manual publish/discard task (triggered from the API endpoint) ───────────
 
 
 @celery_app.task(bind=True, name="mendra.publish_single_patch")
-def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = None) -> dict:
+def publish_single_patch_task(
+    self,
+    patch_id: str,
+    actor_user_id: str | None = None,
+    draft: bool = False,
+    override_reason: str | None = None,
+    actor_username: str | None = None,
+    restore_state: str | None = None,
+) -> dict:
     """RF-VAL-02 human-review path. Opens an MR for a single patch after a
     reviewer approved it via POST /api/v1/patches/{id}/publish.
 
-    The endpoint flipped the state `needs_review → validated` synchronously
-    (so a double-click is rejected by the DB). This task does the slow part
+    The endpoint flipped the state to `validated` synchronously (so a
+    double-click is rejected by the DB). This task does the slow part
     (clone + GitLab API). On success → `published`; on failure → back to
-    `needs_review` with a log event so the reviewer can retry.
+    `needs_review`, or to `restore_state` when a reviewer was overriding a
+    discard, so a failed override doesn't turn into a reviewable patch.
     """
     from app.vcs.gitlab import GitLabClient
 
@@ -865,26 +951,40 @@ def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = N
             "pkg_name": (finding.raw_output or {}).get("PkgName", ""),
             "installed_version": (finding.raw_output or {}).get("InstalledVersion", ""),
             "fixed_version": (finding.raw_output or {}).get("FixedVersion", ""),
+            "draft": draft,
+            "confidence": p.confidence,
+            "override_reason": override_reason,
+            "actor_username": actor_username,
         }
         base_branch = scan_run.branch
         is_sca = finding.engine == FindingEngine.trivy
         repo_url = repo.url
         repo_id_for_token = repo.id
+        gitlab_project_id = repo.gitlab_project_id
         commit_sha = scan_run.commit_sha
         # The repo isn't on disk anymore; re-clone shallowly at the scan commit
         # so we can splice `fixed_code` back into the real file content before
         # posting it to GitLab (the LLM only ever saw the unit, never the file).
         session.expunge_all()
 
-    # TODO(RF-SEC): source project_id from repo-persisted settings so this
-    # doesn't rely on parsing it out of mr_context, which isn't available for
-    # push-triggered scans in a human-approved publish.
-    import re
-    m = re.search(r"gitlab[^/]*/(.+?)(?:\.git)?$", repo_url)
-    if not m:
-        _mark_needs_review(patch_id, reason="repository URL not parseable for GitLab project id")
-        return {"opened": 0}
-    project_id = m.group(1)
+    def fail(reason: str) -> None:
+        if restore_state:
+            _restore_patch_state(patch_id, PatchState(restore_state), reason)
+        else:
+            _mark_needs_review(patch_id, reason=reason)
+
+    if gitlab_project_id:
+        project_id: int | str = gitlab_project_id
+    else:
+        # Repos registered before gitlab_project_id was persisted. The path must
+        # be URL-encoded: GitLab reads `projects/group/repo` as nested routes.
+        import re
+        from urllib.parse import quote
+        m = re.search(r"gitlab[^/]*/(.+?)(?:\.git)?$", repo_url)
+        if not m:
+            fail("repository URL not parseable for GitLab project id")
+            return {"opened": 0}
+        project_id = quote(m.group(1), safe="")
 
     from app.vcs.clone_url import strip_credentials, with_oauth_token
 
@@ -907,13 +1007,13 @@ def publish_single_patch_task(self, patch_id: str, actor_user_id: str | None = N
             else:
                 mr_iid = _publish_individual_patch(client, project_id, base_branch,
                                                    candidate, tmpdir)
-            _mark_published(patch_id, mr_iid)
+            _mark_published(patch_id, mr_iid, draft=bool(candidate.get("draft")))
             log.info("publish_single.opened",
                      patch_id=patch_id, mr_iid=mr_iid, actor=actor_user_id)
             return {"opened": 1, "mr_iid": mr_iid}
         except Exception as exc:
             log.error("publish_single.failed", patch_id=patch_id, error=str(exc))
-            _mark_needs_review(patch_id, reason=f"manual publish failed: {exc}")
+            fail(f"manual publish failed: {exc}")
             return {"opened": 0, "error": str(exc)}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -1128,15 +1228,17 @@ def _lookup_clone_token(repository_id: str) -> str | None:
     from sqlalchemy import select
     from app.models.user import User, user_repositories
 
+    from app.core.gitlab_oauth import fresh_access_token
+
     with get_session() as session:
-        row = session.execute(
-            select(User.gitlab_access_token)
+        user = session.execute(
+            select(User)
             .join(user_repositories, user_repositories.c.user_id == User.id)
             .where(user_repositories.c.repository_id == repository_id)
             .order_by(User.last_login_at.desc().nulls_last())
             .limit(1)
-        ).first()
-        return row[0] if row else None
+        ).scalars().first()
+        return fresh_access_token(session, user) if user else None
 
 
 def _complete_scan_run(scan_run_id: str, finding_count: int) -> None:

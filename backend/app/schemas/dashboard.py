@@ -69,9 +69,10 @@ class DashboardSummary(BaseModel):
 
 class FindingPatchSummary(BaseModel):
     """What the findings-list cell needs to render the 'patch status' column."""
-    state: str  # "none" | "proposed" | "validated" | "published" | "discarded"
+    state: str  # "none" or a PatchState value
     mr_iid: int | None = None
-    label: str  # pre-humanized Spanish ("● Parche listo", etc.)
+    draft: bool = False
+    duplicate: bool = False
 
 
 class FindingListItem(BaseModel):
@@ -109,6 +110,8 @@ class EventLogEntry(BaseModel):
 class FindingDetail(FindingListItem):
     repository_id: str
     scan_run_id: str
+    branch: str | None = None
+    false_positive: bool = False
     cwe_name: str | None = None
     code_snippet: str | None = None  # text content of the affected file, if available
     code_snippet_start: int = 1
@@ -143,6 +146,8 @@ class PatchDetail(BaseModel):
     gate02_out_of_scope_paths: list | None = None
     discard_reason: str | None = None
     published_mr_iid: int | None = None
+    mr_draft: bool = False
+    duplicate_of_finding_id: str | None = None
     published_at: datetime | None = None
     created_at: datetime
 
@@ -256,5 +261,8 @@ class PullRequestDetail(BaseModel):
     created_at: datetime
     published_at: datetime | None = None
     branch_hint: str | None = None  # e.g. "mendra/sca-requirements_txt-ab12cd34"
+    draft: bool = False
+    target_branch: str | None = None
+    web_url: str | None = None
     severity_breakdown: SeverityCounts
     fixes: list[PullRequestFixItem]

@@ -88,9 +88,22 @@ def test_webhook_rejects_missing_project(client):
     assert resp.status_code == 400
 
 
+MR_HEADERS = {"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"}
+
+
+def _open_mr(sha, iid=7, branch="feature/x"):
+    return {
+        "project": {"id": 42}, "object_kind": "merge_request",
+        "object_attributes": {
+            "action": "open", "iid": iid, "source_branch": branch, "last_commit": {"id": sha},
+        },
+    }
+
+
 @patch("app.api.webhooks.scan_repository_task")
-def test_webhook_push_enqueues_scan(mock_task, client, registered_repo):
-    mock_task.delay.return_value = MagicMock(id="task-123")
+def test_webhook_push_is_ignored(mock_task, client, registered_repo):
+    """Mendra scans merge requests only: a push is not a review point, and
+    scanning it raced the MR webhook for the same commit."""
     resp = client.post(
         "/api/v1/webhooks/gitlab",
         headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
@@ -102,12 +115,7 @@ def test_webhook_push_enqueues_scan(mock_task, client, registered_repo):
         },
     )
     assert resp.status_code == 202
-    assert resp.json()["status"] == "queued"
-    mock_task.delay.assert_called_once()
-    kwargs = mock_task.delay.call_args.kwargs
-    assert kwargs["commit_sha"] == "abc" + "0" * 37
-    assert kwargs["branch"] == "main"
-    assert kwargs["triggered_by"] == "webhook_push"
+    mock_task.delay.assert_not_called()
 
 
 @patch("app.api.webhooks.scan_repository_task")
@@ -147,13 +155,8 @@ def test_webhook_ignores_already_scanned_commit(mock_task, client, registered_re
 
     resp = client.post(
         "/api/v1/webhooks/gitlab",
-        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
-        json={
-            "project": {"id": 42},
-            "object_kind": "push",
-            "after": "abc" + "0" * 37,
-            "ref": "refs/heads/main",
-        },
+        headers=MR_HEADERS,
+        json=_open_mr("abc" + "0" * 37),
     )
     assert resp.status_code == 202
     mock_task.delay.assert_not_called()
@@ -193,7 +196,7 @@ def test_webhook_ignores_unsupported_event(mock_task, client, registered_repo):
 
 
 @patch("app.api.webhooks.scan_repository_task")
-def test_webhook_push_passes_received_at_to_task(mock_task, client, registered_repo):
+def test_webhook_passes_received_at_to_task(mock_task, client, registered_repo):
     """RF-MET: cycle time anchors at webhook arrival, not Celery pickup. The
     handler must capture the timestamp synchronously and pass it to the task."""
     import datetime as _dt
@@ -201,11 +204,8 @@ def test_webhook_push_passes_received_at_to_task(mock_task, client, registered_r
     before = _dt.datetime.now(_dt.timezone.utc)
     client.post(
         "/api/v1/webhooks/gitlab",
-        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
-        json={
-            "project": {"id": 42}, "object_kind": "push",
-            "after": "cafe" + "0" * 36, "ref": "refs/heads/develop",
-        },
+        headers=MR_HEADERS,
+        json=_open_mr("cafe" + "0" * 36),
     )
     after = _dt.datetime.now(_dt.timezone.utc)
     kwargs = mock_task.delay.call_args.kwargs
@@ -251,11 +251,8 @@ def test_webhook_creates_queued_scan_run_before_dispatch(
     mock_task.delay.return_value = MagicMock(id="task-x")
     client.post(
         "/api/v1/webhooks/gitlab",
-        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
-        json={
-            "project": {"id": 42}, "object_kind": "push",
-            "after": "a1" + "0" * 38, "ref": "refs/heads/main",
-        },
+        headers=MR_HEADERS,
+        json=_open_mr("a1" + "0" * 38),
     )
     run = db.query(ScanRun).filter_by(commit_sha="a1" + "0" * 38).one()
     assert run.status == ScanRunStatus.queued
@@ -268,20 +265,12 @@ def test_webhook_creates_queued_scan_run_before_dispatch(
 def test_webhook_race_second_call_returns_without_duplicate_task(
     mock_task, client, registered_repo, db
 ):
-    """RF-WHK: when a push + MR webhook race in for the same commit, the DB
+    """RF-WHK: when two MR webhooks (open + update) race in for the same commit, the DB
     unique constraint on (repository_id, commit_sha) rejects the second
     INSERT. The handler translates that into a 202 'ignored' without a second
     Celery dispatch — otherwise we scan the commit twice."""
     mock_task.delay.return_value = MagicMock(id="task-first")
-    payload = {
-        "project": {"id": 42}, "object_kind": "push",
-        "after": "b2" + "0" * 38, "ref": "refs/heads/main",
-    }
-    first = client.post(
-        "/api/v1/webhooks/gitlab",
-        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
-        json=payload,
-    )
+    first = client.post("/api/v1/webhooks/gitlab", headers=MR_HEADERS, json=_open_mr("b2" + "0" * 38, iid=11))
     assert first.status_code == 202
     assert mock_task.delay.call_count == 1
 
@@ -365,6 +354,8 @@ def test_webhook_mr_merged_marks_published_patches_merged(client, registered_rep
     assert resp.status_code == 202
     db.refresh(p)
     assert p.state == PatchState.merged
+    from app.models.finding import FindingState
+    assert p.finding.state == FindingState.resolved
 
 
 def test_webhook_mr_merged_leaves_non_published_state_alone(client, registered_repo, db):
@@ -400,11 +391,31 @@ def test_webhook_rolls_back_scan_run_when_celery_fails(
     mock_task.delay.side_effect = RuntimeError("redis down")
     resp = client.post(
         "/api/v1/webhooks/gitlab",
-        headers={"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Push Hook"},
-        json={
-            "project": {"id": 42}, "object_kind": "push",
-            "after": "c3" + "0" * 38, "ref": "refs/heads/main",
-        },
+        headers=MR_HEADERS,
+        json=_open_mr("c3" + "0" * 38),
     )
     assert resp.status_code == 503
     assert db.query(ScanRun).filter_by(commit_sha="c3" + "0" * 38).first() is None
+
+
+def _mr_event(action, iid):
+    return {
+        "project": {"id": 42},
+        "object_kind": "merge_request",
+        "object_attributes": {"action": action, "iid": iid, "source_branch": "mendra/fix-abc"},
+    }
+
+
+def test_webhook_mr_closed_marks_patch_closed_and_reopen_restores_it(client, registered_repo, db):
+    from app.models.patch import PatchState
+
+    p = _make_published_patch(db, registered_repo, mr_iid=654)
+    headers = {"X-Gitlab-Token": "supersecret", "X-Gitlab-Event": "Merge Request Hook"}
+
+    assert client.post("/api/v1/webhooks/gitlab", headers=headers, json=_mr_event("close", 654)).status_code == 202
+    db.refresh(p)
+    assert p.state == PatchState.closed
+
+    assert client.post("/api/v1/webhooks/gitlab", headers=headers, json=_mr_event("reopen", 654)).status_code == 202
+    db.refresh(p)
+    assert p.state == PatchState.published

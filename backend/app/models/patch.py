@@ -4,7 +4,7 @@ from enum import Enum
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum as SAEnum, Float, ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Enum as SAEnum, Float, ForeignKey, JSON, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, new_uuid
@@ -35,6 +35,8 @@ class PatchState(str, Enum):
     needs_review = "needs_review"
     published = "published"
     merged = "merged"
+    # MR closed in GitLab without merging: a reviewer turned the fix down there.
+    closed = "closed"
     rejected = "rejected"
 
 
@@ -79,6 +81,9 @@ class Patch(Base, TimestampMixin):
 
     # Publication tracking
     published_mr_iid: Mapped[int | None] = mapped_column(nullable=True)
+    # Mirrors the MR's GitLab Draft status so the dashboard can pick actions
+    # without a GitLab round-trip per page load.
+    mr_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Ollama `prompt_eval_count` for the invocation that produced this Patch.

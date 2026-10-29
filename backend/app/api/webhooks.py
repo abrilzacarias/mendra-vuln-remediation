@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.telemetry import log_event
-from app.models.finding import Finding
+from app.models.finding import Finding, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun
@@ -52,10 +52,10 @@ async def gitlab_webhook(
     gl_event = (x_gitlab_event or payload.get("object_kind") or "").lower()
     log.info("webhook.received", gitlab_event=gl_event, repository_id=repo.id)
 
+    # Mendra reviews merge requests only: a push is not a review point, and
+    # scanning it raced the MR webhook for the same commit.
     if gl_event in ("merge request hook", "merge_request"):
         task_id = _handle_merge_request(repo, project, payload, db)
-    elif gl_event in ("push hook", "push"):
-        task_id = _handle_push(repo, project, payload, db)
     else:
         log.info("webhook.ignored", gitlab_event=gl_event)
         return {"status": "ignored", "event": gl_event}
@@ -79,6 +79,9 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
 
     if action == "merge":
         return _handle_mr_merged(repo, attrs, db)
+
+    if action in ("close", "reopen") and _mendra_mr_patches(repo, attrs, db):
+        return _handle_mr_closed_or_reopened(repo, attrs, action, db)
 
     if action not in ("open", "reopen", "update"):
         log.info("webhook.mr_action_ignored", action=action)
@@ -123,6 +126,34 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
     return scan_run_id or ""
 
 
+def _mendra_mr_patches(repo: Repository, attrs: dict, db: Session) -> list[Patch]:
+    mr_iid = attrs.get("iid")
+    if not mr_iid:
+        return []
+    return (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repo.id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+
+
+def _handle_mr_closed_or_reopened(repo: Repository, attrs: dict, action: str, db: Session) -> str:
+    """A reviewer closed (or reopened) one of Mendra's MRs in GitLab. Without
+    this the patch stays "PR open" forever and blocks false-positive marking."""
+    source, target = (
+        (PatchState.published, PatchState.closed) if action == "close"
+        else (PatchState.closed, PatchState.published)
+    )
+    for p in _mendra_mr_patches(repo, attrs, db):
+        if p.state != source:
+            continue
+        p.state = target
+        log_event(db, "patch", p.id, f"patch_mr_{action}d_in_gitlab", {"mr_iid": attrs.get("iid")})
+    db.commit()
+    return ""
+
+
 def _handle_mr_merged(repo: Repository, attrs: dict, db: Session) -> str:
     """RF-VAL-02 closure: an MR Mendra opened was merged.
 
@@ -149,40 +180,15 @@ def _handle_mr_merged(repo: Repository, attrs: dict, db: Session) -> str:
             # else (already-merged, rejected, etc.) so we never regress a terminal state.
             continue
         p.state = PatchState.merged
+        # The fix is in the target branch: the finding stops counting as open
+        # and feeds the dashboard's resolved-in-30-days figure.
+        p.finding.state = FindingState.resolved
         log_event(db, "patch", p.id, "patch_merged_in_gitlab", {
             "mr_iid": mr_iid, "repository_id": repo.id,
         })
     db.commit()
     log.info("webhook.mr_merged", mr_iid=mr_iid, repository_id=repo.id, count=len(patches))
     return ""
-
-
-def _handle_push(repo: Repository, project: dict, payload: dict, db: Session) -> str:
-    if repo.configuration and not repo.configuration.scan_on_push:
-        log.info("webhook.push_scans_disabled", repository_id=repo.id)
-        return ""
-
-    commit_sha = payload.get("after")
-    ref = payload.get("ref", "")
-    branch = ref.replace("refs/heads/", "") if ref.startswith("refs/heads/") else ref
-    if not commit_sha or commit_sha == "0" * 40:  # branch deletion
-        return ""
-
-    if branch.startswith("mendra/"):
-        log.info("webhook.self_authored_push_ignored", branch=branch)
-        return ""
-
-    if _already_scanned(db, repo.id, commit_sha):
-        log.info("webhook.commit_already_scanned", commit_sha=commit_sha, branch=branch)
-        return ""
-
-    received_at = datetime.now(timezone.utc)
-    scan_run_id = _enqueue_scan(
-        db, repo, commit_sha, branch,
-        triggered_by="webhook_push",
-        received_at=received_at,
-    )
-    return scan_run_id or ""
 
 
 def _enqueue_scan(

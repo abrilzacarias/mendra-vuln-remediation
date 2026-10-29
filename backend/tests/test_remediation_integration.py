@@ -362,11 +362,11 @@ def test_fingerprint_gate_skips_duplicate_llm_calls(seeded, session_factory, tmp
     assert marker.superseded_by_patch_id == canonical_id
     assert marker.can_fix is False
 
-    # Finding is marked referred_to_review so dashboards group it under the
-    # canonical patch instead of showing it as a fresh pending bug.
+    # Finding leaves the open states so lists and counts show the bug once,
+    # under the canonical patch, instead of as a fresh pending bug.
     from app.models.finding import FindingState
     dup_reloaded = verify.get(Finding, dup_id)
-    assert dup_reloaded.state == FindingState.referred_to_review
+    assert dup_reloaded.state == FindingState.duplicate
 
 
 # ── RF-LLM-01 output_language wiring ────────────────────────────────────────
@@ -568,3 +568,54 @@ def test_output_language_defaults_to_english_without_config(session_factory, tmp
         )
 
     assert mock_llm.call_args.kwargs.get("output_language") == "english"
+
+
+def test_remediation_suppresses_findings_ruled_false_positive(seeded, session_factory):
+    """RF-GATE-01: once a reviewer marks a fingerprint as a false positive, the
+    same code in a later scan never reaches the LLM and inherits the verdict."""
+    from datetime import datetime, timezone
+
+    from app.models.finding import FindingState
+
+    sess = session_factory()
+    sast = sess.query(Finding).filter_by(engine=FindingEngine.semgrep).one()
+    sast.fingerprint = "fp-ruled-out"
+    earlier_run = ScanRun(repository_id=seeded["repository_id"], commit_sha="b" * 40, branch="main",
+                          status=ScanRunStatus.completed, started_at=datetime.now(timezone.utc))
+    sess.add(earlier_run)
+    sess.flush()
+    sess.add(Finding(
+        scan_run_id=earlier_run.id, repository_id=seeded["repository_id"],
+        engine=FindingEngine.semgrep, rule_id=sast.rule_id, severity=sast.severity,
+        message=sast.message, file_path=sast.file_path, start_line=sast.start_line,
+        end_line=sast.end_line, raw_output={}, fingerprint="fp-ruled-out",
+        state=FindingState.false_positive,
+    ))
+    sess.commit()
+    sast_id = sast.id
+    sess.close()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        s = session_factory()
+
+        @contextmanager
+        def _ctx():
+            try:
+                yield s
+                s.commit()
+            except Exception:
+                s.rollback()
+                raise
+
+        mock_gs.side_effect = _ctx
+        _remediate_findings(
+            scan_run_id=seeded["scan_run_id"],
+            repository_id=seeded["repository_id"],
+            repo_path=seeded["repo_path"],
+        )
+
+    mock_llm.assert_not_called()
+    verify = session_factory()
+    assert verify.get(Finding, sast_id).state == FindingState.false_positive
+    assert verify.query(Patch).filter_by(finding_id=sast_id).count() == 0
