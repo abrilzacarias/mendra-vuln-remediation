@@ -143,3 +143,8 @@ def test_parse_finding_masks_secret_before_persistence():
     assert f.cwe_id == "CWE-798"
     assert "AKIAIOSFODNN7EXAMPLE" not in str(f.raw_output), "raw secret must be masked"
     assert f.raw_output["Secret"].startswith("AKIA") and f.raw_output["Secret"].endswith("MPLE")
+
+
+def test_parse_finding_takes_language_from_the_file_extension():
+    raw = {"RuleID": "stripe-access-token", "File": "pagos.py", "StartLine": 3, "EndLine": 3, "Secret": "sk_live_x"}
+    assert parse_finding(raw, scan_run_id="sr1", repository_id="r1").language == "python"

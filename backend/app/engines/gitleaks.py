@@ -125,6 +125,7 @@ def _fingerprint(raw: dict[str, Any]) -> str:
 
 def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> Finding:
     from app.engines.fingerprint import gitleaks_fingerprint
+    from app.engines.semgrep import _language_from_path
 
     # Compute the fingerprint BEFORE masking: the match literal is the stable
     # identity of this specific leak and we want it hashed, not the asterisks.
@@ -146,7 +147,9 @@ def parse_finding(raw: dict[str, Any], scan_run_id: str, repository_id: str) -> 
         file_path=raw.get("File", ""),
         start_line=raw.get("StartLine", 0),
         end_line=raw.get("EndLine", 0),
-        language=None,
+        # VAL-01 and the GATE-02 stdlib-import exception both key on language;
+        # without it a secret fix that adds `import os` is discarded.
+        language=_language_from_path(raw.get("File", "")),
         history_only=bool(raw.get("history_only", False)),
         raw_output=sanitized,
         fingerprint=fp,
