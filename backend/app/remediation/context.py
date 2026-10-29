@@ -95,6 +95,17 @@ def _split_leading_stdlib_imports(
 
     from app.remediation.stdlib_whitelist import is_stdlib_import_line
 
+    # The model often repeats imports the file already has (third-party ones
+    # included). Peeling those adds no dependency (invariant 5) and the
+    # injector dedupes them, so they never surface as an out-of-scope hunk.
+    existing = {
+        line.strip() for line in original.splitlines()
+        if line.startswith(("import ", "from "))
+    }
+
+    def peelable(line: str) -> bool:
+        return is_stdlib_import_line(line, "python") or line.strip() in existing
+
     lines = fixed_unit.splitlines(keepends=True)
     imports: list[str] = []
     i = 0
@@ -102,24 +113,28 @@ def _split_leading_stdlib_imports(
         line = lines[i]
         stripped = line.strip()
         if not stripped:
-            # Blank line: consume only if followed by another stdlib import.
+            # Blank line: consume only if followed by another peelable import.
             # Otherwise it belongs to the body (e.g. the blank between the
             # fix's docstring and its first statement).
             j = i + 1
             while j < len(lines) and not lines[j].strip():
                 j += 1
-            if j < len(lines) and is_stdlib_import_line(lines[j], "python"):
+            if j < len(lines) and peelable(lines[j]):
                 i += 1
                 continue
             break
-        if is_stdlib_import_line(line, "python"):
+        if peelable(line):
             imports.append(line)
             i += 1
             continue
         break
 
-    while imports and not imports[-1].strip():
-        imports.pop()
+    # The blank that separated the peeled imports from the def is not part of
+    # the unit; left in, it lands above the def as an out-of-scope insertion
+    # (RF-GATE-02).
+    if imports:
+        while i < len(lines) and not lines[i].strip():
+            i += 1
     body = "".join(lines[i:])
     return imports, body
 
