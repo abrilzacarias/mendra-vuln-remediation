@@ -130,10 +130,12 @@ describe("Mendra app shell (English default)", () => {
     await waitFor(() => expect(screen.getByText("72")).toBeInTheDocument());
   });
 
-  it("renders onboarding without the shell when at /onboarding", () => {
+  it("renders the setup wizard without the shell when at /onboarding", async () => {
     renderAt("/onboarding");
-    // Onboarding is public, so no auth wait needed
-    expect(screen.getByRole("heading", { name: /Connect your repository/i })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /Choose the repository/i })).toBeInTheDocument()
+    );
+    expect(screen.getByText("Step 1 of 4")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Principal" })).not.toBeInTheDocument();
   });
 

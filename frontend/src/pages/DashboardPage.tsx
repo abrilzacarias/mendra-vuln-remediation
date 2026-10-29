@@ -32,7 +32,7 @@ export function DashboardPage() {
         <div className="top"><div><h1>{t("dashboard.title")}</h1></div></div>
         <section className="card" style={{ borderColor: "var(--accent)", background: "#12112B" }}>
           <h2 style={{ marginBottom: 14 }}>{t("repos.addFirst")}</h2>
-          <a className="btn pri" href="/repositories/add">
+          <a className="btn pri" href="/onboarding">
             {t("repos.connect")} →
           </a>
         </section>

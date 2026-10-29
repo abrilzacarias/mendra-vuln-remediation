@@ -39,7 +39,7 @@ export function RepoSwitcher() {
   if (connected.length === 0) {
     return (
       <Link
-        to="/repositories/add"
+        to="/onboarding"
         className="repo"
         style={{
           borderColor: "var(--accent)",
@@ -125,7 +125,7 @@ export function RepoSwitcher() {
             );
           })}
           <Link
-            to="/repositories/add"
+            to="/onboarding"
             onClick={() => setOpen(false)}
             style={{
               display: "block",

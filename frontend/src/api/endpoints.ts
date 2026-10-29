@@ -5,12 +5,15 @@ import type {
   FindingDetail,
   FindingListResponse,
   GitLabAccessibleRepo,
+  HealthCheck,
+  InitialScan,
   MetricsResponse,
   PatchDetail,
   PullRequestDetail,
   PullRequestSummary,
   RepositoryConfiguration,
   RepositoryConfigurationUpdate,
+  ScanProgress,
   SastCategoriesResponse,
   SystemRuntime,
 } from "./types";
@@ -108,4 +111,12 @@ export const repositoriesApi = {
     fetch(`/api/v1/repositories/${id}`, { method: "DELETE", credentials: "include" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     }),
+};
+
+export const onboardingApi = {
+  health: (repositoryId: string) =>
+    api.get<{ checks: HealthCheck[] }>(`/api/v1/repositories/${repositoryId}/health`),
+  initialScan: (repositoryId: string) =>
+    api.post<InitialScan>(`/api/v1/repositories/${repositoryId}/initial-scan`, {}),
+  progress: (scanRunId: string) => api.get<ScanProgress>(`/api/v1/scans/${scanRunId}/progress`),
 };

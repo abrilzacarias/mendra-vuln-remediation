@@ -1,15 +1,41 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { onboardingApi, repositoriesApi, settingsApi } from "../api/endpoints";
+import type {
+  GitLabAccessibleRepo,
+  HealthCheck,
+  HealthCheckKey,
+  RepositoryConfiguration,
+  ScanProgress,
+  SeverityThreshold,
+} from "../api/types";
+import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 
-const Check = (
+const STEPS = ["repo", "analysis", "verify", "scan"] as const;
+type Step = (typeof STEPS)[number];
+
+const CHECK_KEYS: HealthCheckKey[] = ["gitlab", "webhook", "worker", "llm", "engines"];
+const SEVERITIES: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+
+const REDUCED_MOTION =
+  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+const CheckIcon = (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="m5 12 5 5 9-10" />
   </svg>
 );
 
+const CrossIcon = (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true">
+    <path d="M6 6l12 12M18 6 6 18" />
+  </svg>
+);
+
 const Shield = (
-  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8E84F7" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#8E84F7" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6l-8-3Z" />
     <path d="m9 12 2 2 4-4" />
   </svg>
@@ -17,185 +43,465 @@ const Shield = (
 
 export function OnboardingPage() {
   const { t } = useI18n();
-  const [provider, setProvider] = useState<"github" | "gitlab">("github");
-  const [ci, setCi] = useState<"actions" | "gitlab" | "jenkins">("actions");
+  const [step, setStep] = useState<Step>("repo");
+  const [repoId, setRepoId] = useState<string | null>(null);
+  const index = STEPS.indexOf(step);
 
   return (
-    <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
-      <header style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center", justifyContent: "space-between", padding: "20px 40px", borderBottom: "1px solid #1E2530" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, fontWeight: 600, fontSize: 17 }}>
-          {Shield}
-          {t("onboarding.header")}
-        </div>
-        <nav aria-label="Steps" style={{ display: "flex", flexWrap: "wrap", gap: 22 }}>
-          <div className="step done"><span className="c">{Check}</span>{t("onboarding.stepRepo")}</div>
-          <div className="step done"><span className="c">{Check}</span>{t("onboarding.stepBranches")}</div>
-          <div className="step cur"><span className="c mono">3</span>{t("onboarding.stepPipeline")}</div>
-          <div className="step"><span className="c mono">4</span>{t("onboarding.stepVerify")}</div>
-        </nav>
-        <span className="mu" style={{ fontSize: 13 }}>
-          {t("onboarding.hostHint", { host: "mendra.lumen.internal" })}
-        </span>
+    <div className="ob">
+      <header className="ob-head">
+        <div className="ob-brand">{Shield}Mendra</div>
+        <Link className="btn gh sm" to="/dashboard">{t("onboarding.exit")}</Link>
       </header>
 
-      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "36px 40px 56px" }}>
-        <div style={{ marginBottom: 28 }}>
-          <div className="mono" style={{ fontSize: 12, color: "var(--accent-weak)", letterSpacing: ".08em" }}>
-            {t("onboarding.initialSetup")}
-          </div>
-          <h1 style={{ marginTop: 6, fontSize: 26 }}>{t("onboarding.title")}</h1>
-          <p className="mu" style={{ margin: "6px 0 0", maxWidth: 640 }}>{t("onboarding.subtitle")}</p>
-        </div>
+      <main className="ob-main">
+        <ol className="ob-steps" aria-label={t("onboarding.title")}>
+          {STEPS.map((s, i) => (
+            <li key={s} className={i < index ? "done" : i === index ? "cur" : ""} aria-current={i === index ? "step" : undefined}>
+              <span className="c">{i < index ? CheckIcon : i + 1}</span>
+              <span className="l">{t(`onboarding.steps.${s}`)}</span>
+            </li>
+          ))}
+          <span className="ob-rail" aria-hidden="true">
+            <i style={{ width: `${(index / (STEPS.length - 1)) * 100}%` }} />
+          </span>
+        </ol>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
-          <div style={{ flex: "999 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
-            <section className="card" aria-labelledby="s1">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
-                <h2 id="s1" style={{ fontSize: 15 }}>{t("onboarding.repoSection")}</h2>
-                <span className="tag t-ok"><span className="dot" />{t("onboarding.repoConnected")}</span>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "center", marginBottom: 14 }}>
-                <div className="seg" role="group" aria-label="Provider">
-                  <button type="button" className={provider === "github" ? "on" : ""} aria-pressed={provider === "github"} onClick={() => setProvider("github")}>GitHub</button>
-                  <button type="button" className={provider === "gitlab" ? "on" : ""} aria-pressed={provider === "gitlab"} onClick={() => setProvider("gitlab")}>GitLab</button>
-                </div>
-                <span className="mu" style={{ fontSize: 13 }}>
-                  {t("onboarding.orgLabel", { org: "lumen-health" })}
-                </span>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", padding: "12px 14px", border: "1px solid var(--border-strong)", borderRadius: 8, background: "var(--panel-2)" }}>
-                <div>
-                  <div className="mono" style={{ fontSize: 14 }}>lumen-health/patient-api</div>
-                  <div className="mu" style={{ fontSize: 12, marginTop: 2 }}>{t("onboarding.repoStats")}</div>
-                </div>
-                <button type="button" className="btn sm">{t("onboarding.changeRepo")}</button>
-              </div>
-              <p className="mu" style={{ fontSize: 12, margin: "12px 0 0" }}>{t("onboarding.repoPermissions")}</p>
-            </section>
+        <section className="card ob-card" key={step}>
+          <div className="ob-eyebrow mono">{t("onboarding.stepOf", { n: index + 1, total: STEPS.length })}</div>
+          <h1>{t(`onboarding.${step}.title`)}</h1>
+          <p className="ob-lead">{t(`onboarding.${step}.lead`)}</p>
 
-            <section className="card" aria-labelledby="s2">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14 }}>
-                <h2 id="s2" style={{ fontSize: 15 }}>{t("onboarding.branchesSection")}</h2>
-                <span className="mu" style={{ fontSize: 13 }}>{t("onboarding.branchPatterns")}</span>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
-                {[
-                  { id: "b1", name: "main", tagKey: "onboarding.tagDefault", checked: true },
-                  { id: "b2", name: "develop", tagKey: "onboarding.tagProtected", checked: true },
-                  { id: "b3", name: "release/*", tag: t("onboarding.tagBranchCount", { n: 4 }), checked: true },
-                  { id: "b4", name: "feature/*", tag: t("onboarding.tagBranchCount", { n: 23 }), checked: false },
-                ].map((b) => (
-                  <div className="opt" key={b.id}>
-                    <input type="checkbox" id={b.id} defaultChecked={b.checked} />
-                    <label htmlFor={b.id}>
-                      <span className="mono">{b.name}</span>
-                      <span className="tag">{"tagKey" in b ? t(b.tagKey as string) : b.tag}</span>
-                    </label>
-                  </div>
-                ))}
-              </div>
-              <div className="opt" style={{ marginTop: 10 }}>
-                <input type="checkbox" id="b5" defaultChecked />
-                <label htmlFor="b5"><span>{t("onboarding.scanPrs")}</span></label>
-              </div>
-            </section>
-
-            <section className="card" aria-labelledby="s3" style={{ borderColor: "#3A3578" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 14 }}>
-                <h2 id="s3" style={{ fontSize: 15 }}>{t("onboarding.pipelineSection")}</h2>
-                <div className="seg" role="group" aria-label="CI">
-                  <button type="button" className={ci === "actions" ? "on" : ""} aria-pressed={ci === "actions"} onClick={() => setCi("actions")}>GitHub Actions</button>
-                  <button type="button" className={ci === "gitlab" ? "on" : ""} aria-pressed={ci === "gitlab"} onClick={() => setCi("gitlab")}>GitLab CI</button>
-                  <button type="button" className={ci === "jenkins" ? "on" : ""} aria-pressed={ci === "jenkins"} onClick={() => setCi("jenkins")}>Jenkins</button>
-                </div>
-              </div>
-              <p className="mu" style={{ margin: "0 0 12px", fontSize: 13 }}>
-                {t("onboarding.pipelineHint", {
-                  path: ".github/workflows/mendra.yml",
-                  label: "mendra",
-                })}
-              </p>
-              <div className="code" aria-label="Workflow">
-                <div className="line"><span className="k">name</span>: mendra</div>
-                <div className="line"><span className="k">on</span>:</div>
-                <div className="line">  <span className="k">push</span>:</div>
-                <div className="line">    <span className="k">branches</span>: [main, develop, <span className="s">'release/*'</span>]</div>
-                <div className="line">  <span className="k">pull_request</span>:</div>
-                <div className="line">    <span className="k">branches</span>: [main, develop]</div>
-                <div className="line"><span className="k">jobs</span>:</div>
-                <div className="line">  <span className="f">scan</span>:</div>
-                <div className="line">    <span className="k">runs-on</span>: [self-hosted, mendra]</div>
-                <div className="line">    <span className="k">steps</span>:</div>
-                <div className="line">      - <span className="k">uses</span>: actions/checkout@v4</div>
-                <div className="line">      - <span className="k">uses</span>: mendra/scan-action@v0.9</div>
-                <div className="line">        <span className="k">with</span>:</div>
-                <div className="line">          <span className="k">engine</span>: sast,sca</div>
-                <div className="line">          <span className="k">server</span>: <span className="s">https://mendra.lumen.internal</span></div>
-                <div className="line">          <span className="k">fix</span>: pull-request</div>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 14 }}>
-                <button type="button" className="btn sm">{t("onboarding.copyWorkflow")}</button>
-                <button type="button" className="btn sm">{t("onboarding.createPrWorkflow")}</button>
-              </div>
-            </section>
-          </div>
-
-          <aside style={{ flex: "1 1 380px", maxWidth: 460, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }} aria-label="Verification">
-            <section className="card">
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                <h2 style={{ fontSize: 15 }}>{t("onboarding.verifySection")}</h2>
-                <span className="tag t-ok"><span className="dot" />{t("onboarding.stableConnection")}</span>
-              </div>
-              <div className="chk">
-                <span className="ic ok">{Check}</span>
-                <div><div style={{ fontWeight: 500 }}>{t("onboarding.repoAccessible")}</div><div className="mu mono" style={{ fontSize: 12 }}>lumen-health/patient-api</div></div>
-              </div>
-              <div className="chk">
-                <span className="ic ok">{Check}</span>
-                <div><div style={{ fontWeight: 500 }}>{t("onboarding.webhookReceived")}</div><div className="mu" style={{ fontSize: 12 }}>{t("onboarding.webhookDesc")}</div></div>
-              </div>
-              <div className="chk">
-                <span className="ic ok">{Check}</span>
-                <div><div style={{ fontWeight: 500 }}>{t("onboarding.runnerOnline")}</div><div className="mu mono" style={{ fontSize: 12 }}>runner-01 · v0.9.2 · linux/x64 · 8 vCPU</div></div>
-              </div>
-              <div className="chk">
-                <span className="ic ok">{Check}</span>
-                <div><div style={{ fontWeight: 500 }}>{t("onboarding.llmReachable")}</div><div className="mu mono" style={{ fontSize: 12 }}>qwen2.5-coder-32b · 412 ms</div></div>
-              </div>
-              <div className="chk">
-                <span className="ic run">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true"><path d="M12 4a8 8 0 1 0 8 8" /></svg>
-                </span>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 500 }}>{t("onboarding.testScan")}</div>
-                  <div className="mu" style={{ fontSize: 12, marginBottom: 8 }}>{t("onboarding.testScanDesc")}</div>
-                  <div className="bar" role="progressbar" aria-valuenow={64} aria-valuemin={0} aria-valuemax={100} aria-label={t("onboarding.testScan")}>
-                    <i style={{ width: "64%" }} />
-                  </div>
-                  <div className="mu mono" style={{ fontSize: 11, marginTop: 4 }}>64%</div>
-                </div>
-              </div>
-            </section>
-
-            <section className="card" style={{ padding: "14px 0 0" }}>
-              <div className="mu mono" style={{ fontSize: 11, letterSpacing: ".06em", padding: "0 16px 8px" }}>
-                {t("onboarding.runnerLog")}
-              </div>
-              <div className="code" style={{ border: 0, borderTop: "1px solid var(--border)", borderRadius: "0 0 10px 10px", fontSize: 12 }}>
-                <div className="line"><span className="cm">14:02:11</span> runner-01 connected to mendra.lumen.internal</div>
-                <div className="line"><span className="cm">14:02:12</span> runner-01 job #1 received · sast+sca</div>
-                <div className="line"><span className="cm">14:02:19</span> sast 1,240 files · 0 parse errors</div>
-                <div className="line"><span className="cm">14:02:24</span> sca 312 dependencies · lockfile ok</div>
-              </div>
-            </section>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <Link className="btn pri w" to="/dashboard">{t("onboarding.finishAndOpen")}</Link>
-              <p className="mu" style={{ margin: 0, fontSize: 12, textAlign: "center" }}>{t("onboarding.finishHint")}</p>
-            </div>
-          </aside>
-        </div>
-      </div>
+          {step === "repo" && (
+            <RepoStep onDone={(id) => { setRepoId(id); setStep("analysis"); }} />
+          )}
+          {step === "analysis" && repoId && (
+            <AnalysisStep repoId={repoId} onBack={() => setStep("repo")} onDone={() => setStep("verify")} />
+          )}
+          {step === "verify" && repoId && (
+            <VerifyStep repoId={repoId} onBack={() => setStep("analysis")} onDone={() => setStep("scan")} />
+          )}
+          {step === "scan" && repoId && <ScanStep repoId={repoId} onBack={() => setStep("verify")} />}
+        </section>
+      </main>
     </div>
+  );
+}
+
+function Footer({
+  onBack,
+  next,
+}: {
+  onBack?: () => void;
+  next: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="ob-foot">
+      {onBack ? (
+        <button type="button" className="btn gh" onClick={onBack}>{t("onboarding.back")}</button>
+      ) : <span />}
+      {next}
+    </div>
+  );
+}
+
+function ErrorNote({ message }: { message: string }) {
+  return <p className="ob-err" role="alert">{message}</p>;
+}
+
+// ── 1 · repository ──────────────────────────────────────────────────────────
+
+function RepoStep({ onDone }: { onDone: (repoId: string) => void }) {
+  const { t, rel } = useI18n();
+  const repoState = useRepos();
+  const { reload, select } = repoState;
+  const [search, setSearch] = useState("");
+  const [picked, setPicked] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const { status, data, error: loadError, reload: refetch } = useAsync<GitLabAccessibleRepo[]>(
+    () => repositoriesApi.listAccessible(),
+    []
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (data ?? []).filter((r) => !q || r.name.toLowerCase().includes(q));
+  }, [data, search]);
+
+  async function next() {
+    const repo = data?.find((r) => r.gitlab_project_id === picked);
+    if (!repo) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let id: string | undefined;
+      if (repo.already_connected && repoState.status === "ready") {
+        id = repoState.connected.find((c) => c.gitlab_project_id === repo.gitlab_project_id)?.id;
+      }
+      if (!id) id = (await repositoriesApi.connect(repo.gitlab_project_id)).id;
+      await reload();
+      select(id);
+      onDone(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <label className="search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+        <input
+          type="search"
+          placeholder={t("repos.searchPlaceholder")}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          aria-label={t("repos.searchPlaceholder")}
+        />
+      </label>
+
+      {status === "loading" && <div className="ob-repos"><div className="ob-skel" /><div className="ob-skel" /><div className="ob-skel" /></div>}
+      {status === "error" && (
+        <>
+          <ErrorNote message={loadError.message} />
+          <button type="button" className="btn sm" onClick={refetch}>{t("common.retry")}</button>
+        </>
+      )}
+      {status === "ok" && filtered.length === 0 && (
+        <p className="mu">{search ? t("repos.emptyFiltered") : t("repos.emptyNoAccess")}</p>
+      )}
+      {status === "ok" && filtered.length > 0 && (
+        <div className="ob-repos" role="radiogroup" aria-label={t("onboarding.steps.repo")}>
+          {filtered.map((r) => (
+            <button
+              key={r.gitlab_project_id}
+              type="button"
+              role="radio"
+              aria-checked={picked === r.gitlab_project_id}
+              className="ob-repo"
+              onClick={() => setPicked(r.gitlab_project_id)}
+            >
+              <span className="ob-radio" aria-hidden="true" />
+              <span className="ob-repo-body">
+                <span className="mono ob-repo-name">{r.name}</span>
+                <span className="mu ob-repo-meta">
+                  {t(`repos.visibility.${r.visibility}`)}
+                  {r.default_branch && <> · <span className="mono">{r.default_branch}</span></>}
+                  {r.last_activity_at && <> · {rel(r.last_activity_at)}</>}
+                </span>
+              </span>
+              {r.already_connected && <span className="tag t-ok">{t("repos.alreadyConnected")}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {error && <ErrorNote message={error} />}
+      <Footer
+        next={
+          <button type="button" className="btn pri" disabled={picked === null || busy} onClick={() => void next()}>
+            {busy ? t("onboarding.repo.connecting") : t("onboarding.continue")}
+          </button>
+        }
+      />
+    </>
+  );
+}
+
+// ── 2 · analysis ────────────────────────────────────────────────────────────
+
+function AnalysisStep({ repoId, onBack, onDone }: { repoId: string; onBack: () => void; onDone: () => void }) {
+  const { t } = useI18n();
+  const { status, data, error: loadError } = useAsync<RepositoryConfiguration>(
+    () => settingsApi.getConfiguration(repoId),
+    [repoId]
+  );
+  const [sast, setSast] = useState(true);
+  const [sca, setSca] = useState(true);
+  const [severity, setSeverity] = useState<SeverityThreshold>("MEDIUM");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!data) return;
+    setSast(data.scan_sast_enabled);
+    setSca(data.scan_sca_enabled);
+    setSeverity(data.severity_threshold);
+  }, [data]);
+
+  async function next() {
+    setBusy(true);
+    setError(null);
+    try {
+      await settingsApi.updateConfiguration(repoId, {
+        scan_sast_enabled: sast,
+        scan_sca_enabled: sca,
+        severity_threshold: severity,
+      });
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  if (status === "loading") return <div className="ob-skel" style={{ height: 140 }} />;
+  if (status === "error") return <ErrorNote message={loadError.message} />;
+
+  return (
+    <>
+      <div className="ob-toggles">
+        <Toggle on={sast} onChange={setSast} title={t("onboarding.analysis.sast")} desc={t("onboarding.analysis.sastDesc")} />
+        <Toggle on={sca} onChange={setSca} title={t("onboarding.analysis.sca")} desc={t("onboarding.analysis.scaDesc")} />
+      </div>
+
+      <div className="ob-field">
+        <div className="ob-field-title">{t("onboarding.analysis.severity")}</div>
+        <div className="seg" role="group" aria-label={t("onboarding.analysis.severity")}>
+          {SEVERITIES.map((s) => (
+            <button key={s} type="button" className={severity === s ? "on" : ""} aria-pressed={severity === s} onClick={() => setSeverity(s)}>
+              {t(`severity.${s.toLowerCase()}`)}
+            </button>
+          ))}
+        </div>
+        <p className="mu ob-hint">{t("onboarding.analysis.severityHint")}</p>
+      </div>
+
+      {error && <ErrorNote message={error} />}
+      <Footer
+        onBack={onBack}
+        next={
+          <button type="button" className="btn pri" disabled={busy || (!sast && !sca)} onClick={() => void next()}>
+            {t("onboarding.continue")}
+          </button>
+        }
+      />
+    </>
+  );
+}
+
+function Toggle({ on, onChange, title, desc }: { on: boolean; onChange: (v: boolean) => void; title: string; desc: string }) {
+  return (
+    <button type="button" className={`ob-toggle ${on ? "on" : ""}`} aria-pressed={on} onClick={() => onChange(!on)}>
+      <span className="ob-toggle-body">
+        <span className="ob-toggle-title">{title}</span>
+        <span className="mu ob-toggle-desc">{desc}</span>
+      </span>
+      <span className="sw" role="presentation" aria-checked={on} />
+    </button>
+  );
+}
+
+// ── 3 · verification ────────────────────────────────────────────────────────
+
+function VerifyStep({ repoId, onBack, onDone }: { repoId: string; onBack: () => void; onDone: () => void }) {
+  const { t } = useI18n();
+  const [checks, setChecks] = useState<HealthCheck[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setChecks(null);
+    setError(null);
+    setRevealed(0);
+    onboardingApi.health(repoId)
+      .then((r) => alive && setChecks(r.checks))
+      .catch((err) => alive && setError(err instanceof Error ? err.message : String(err)));
+    return () => { alive = false; };
+  }, [repoId, attempt]);
+
+  // Results arrive together; revealing them one at a time lets the reader
+  // follow each hop instead of a list that flips all at once.
+  useEffect(() => {
+    if (!checks || revealed >= CHECK_KEYS.length) return;
+    const id = setTimeout(() => setRevealed((n) => n + 1), REDUCED_MOTION ? 0 : 420);
+    return () => clearTimeout(id);
+  }, [checks, revealed]);
+
+  const byKey = new Map(checks?.map((c) => [c.key, c]));
+  const finished = checks !== null && revealed >= CHECK_KEYS.length;
+  const failed = checks?.filter((c) => !c.ok) ?? [];
+
+  return (
+    <>
+      <ul className="ob-checks">
+        {CHECK_KEYS.map((key, i) => {
+          const c = byKey.get(key);
+          const state = error ? "wait" : !checks ? (i === 0 ? "run" : "wait") : i < revealed ? (c?.ok ? "ok" : "fail") : i === revealed ? "run" : "wait";
+          return (
+            <li key={key} className={`ob-check ${state}`}>
+              <span className="ob-ic" aria-hidden="true">
+                {state === "ok" ? CheckIcon : state === "fail" ? CrossIcon : state === "run" ? <span className="ob-spin" /> : null}
+              </span>
+              <span className="ob-check-body">
+                <span className="ob-check-title">{t(`onboarding.verify.${key}`)}</span>
+                <span className="mu ob-check-desc">
+                  {state === "ok" && c ? <span className="mono">{c.detail}</span>
+                    : state === "fail" ? t(`onboarding.verify.${key}Fail`)
+                    : t(`onboarding.verify.${key}Desc`)}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+
+      {error && <ErrorNote message={error} />}
+      {finished && failed.length === 0 && <p className="ob-ok">{t("onboarding.verify.allOk")}</p>}
+      {(error || (finished && failed.length > 0)) && (
+        <div className="ob-retry">
+          <span className="mu">{t("onboarding.verify.someFailed")}</span>
+          <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>{t("common.retry")}</button>
+        </div>
+      )}
+
+      <Footer
+        onBack={onBack}
+        next={
+          <button type="button" className="btn pri" disabled={!finished} onClick={onDone}>
+            {t("onboarding.continue")}
+          </button>
+        }
+      />
+    </>
+  );
+}
+
+// ── 4 · first scan ──────────────────────────────────────────────────────────
+
+const PHASES = ["queued", "detect", "remediate", "done"] as const;
+
+function phaseIndex(p: ScanProgress): number {
+  if (p.status === "queued") return 0;
+  if (p.status === "completed" || p.status === "failed") return 3;
+  return p.findings > 0 ? 2 : 1;
+}
+
+function ScanStep({ repoId, onBack }: { repoId: string; onBack: () => void }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const [scanId, setScanId] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ScanProgress | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function start() {
+    setStarting(true);
+    setError(null);
+    try {
+      const r = await onboardingApi.initialScan(repoId);
+      setScanId(r.scan_run_id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setStarting(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!scanId) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const p = await onboardingApi.progress(scanId);
+        if (!alive) return;
+        setProgress(p);
+        if (p.status === "completed" || p.status === "failed") return;
+      } catch {
+        /* transient: keep polling */
+      }
+      if (alive) timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [scanId]);
+
+  const current = progress ? phaseIndex(progress) : 0;
+  const finished = progress?.status === "completed" || progress?.status === "failed";
+
+  if (!scanId) {
+    return (
+      <>
+        <ol className="ob-plan">
+          <li>{t("onboarding.scan.plan1")}</li>
+          <li>{t("onboarding.scan.plan2")}</li>
+          <li>{t("onboarding.scan.plan3")}</li>
+        </ol>
+        <p className="mu ob-hint">{t("onboarding.scan.note")}</p>
+        {error && <ErrorNote message={error} />}
+        <Footer
+          onBack={onBack}
+          next={
+            <button type="button" className="btn pri" disabled={starting} onClick={() => void start()}>
+              {starting ? t("onboarding.scan.starting") : t("onboarding.scan.start")}
+            </button>
+          }
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {progress && (
+        <div className="mu ob-target">
+          <span className="mono">{progress.branch}</span> · <span className="mono">{progress.commit_sha.slice(0, 8)}</span>
+        </div>
+      )}
+
+      <ul className="ob-checks">
+        {PHASES.map((ph, i) => {
+          const failedHere = progress?.status === "failed" && i === 3;
+          const state = failedHere ? "fail" : i < current || (finished && i === 3) ? "ok" : i === current ? "run" : "wait";
+          return (
+            <li key={ph} className={`ob-check ${state}`}>
+              <span className="ob-ic" aria-hidden="true">
+                {state === "ok" ? CheckIcon : state === "fail" ? CrossIcon : state === "run" ? <span className="ob-spin" /> : null}
+              </span>
+              <span className="ob-check-body">
+                <span className="ob-check-title">{t(`onboarding.scan.phase.${ph}`)}</span>
+                {ph === "remediate" && progress && current >= 2 && (
+                  <span className="mu ob-check-desc">{t("onboarding.scan.proposed", { n: progress.patches })}</span>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+
+      {!finished && (
+        <div className="bar ob-ind" role="progressbar" aria-label={t("onboarding.scan.running")}><i /></div>
+      )}
+
+      {progress?.status === "completed" && (
+        <div className="ob-result">
+          <div><span className="ob-num">{progress.findings}</span><span className="mu">{t("onboarding.scan.findings")}</span></div>
+          <div><span className="ob-num">{progress.patches}</span><span className="mu">{t("onboarding.scan.patches")}</span></div>
+        </div>
+      )}
+      {progress?.status === "failed" && <ErrorNote message={progress.error_message || t("common.error")} />}
+
+      <Footer
+        next={
+          finished ? (
+            <button type="button" className="btn pri" onClick={() => navigate("/dashboard")}>{t("onboarding.finish")}</button>
+          ) : (
+            <span className="ob-bg">
+              <span className="mu">{t("onboarding.scan.background")}</span>
+              <button type="button" className="btn" onClick={() => navigate("/dashboard")}>{t("onboarding.finish")}</button>
+            </span>
+          )
+        }
+      />
+    </>
   );
 }

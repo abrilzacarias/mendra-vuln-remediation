@@ -9,6 +9,7 @@ from app.api.dashboard import router as dashboard_router
 from app.api.findings import router as findings_router
 from app.api.health import router as health_router
 from app.api.metrics import router as metrics_router
+from app.api.onboarding import router as onboarding_router
 from app.api.patches import router as patches_router
 from app.api.repositories import router as repositories_router
 from app.api.scans import router as scans_router
@@ -76,3 +77,4 @@ app.include_router(metrics_router)
 app.include_router(auth_router)
 app.include_router(repositories_router)
 app.include_router(settings_router)
+app.include_router(onboarding_router)

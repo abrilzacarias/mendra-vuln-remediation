@@ -276,3 +276,19 @@ export type PullRequestDetail = {
   severity_breakdown: SeverityCounts;
   fixes: PullRequestFixItem[];
 };
+
+export type HealthCheckKey = "gitlab" | "webhook" | "worker" | "llm" | "engines";
+
+export type HealthCheck = { key: HealthCheckKey; ok: boolean; detail: string };
+
+export type InitialScan = { scan_run_id: string; branch: string; commit_sha: string };
+
+export type ScanProgress = {
+  status: "queued" | "running" | "completed" | "failed";
+  branch: string;
+  commit_sha: string;
+  findings: number;
+  patches: number;
+  error_message: string | null;
+  finished_at: string | null;
+};

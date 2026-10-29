@@ -11,7 +11,6 @@ import { PullRequestPage } from "./pages/PullRequestPage";
 import { PullRequestDetailPage } from "./pages/PullRequestDetailPage";
 import { MetricsPage } from "./pages/MetricsPage";
 import { ConfigPage } from "./pages/ConfigPage";
-import { AddRepositoryPage } from "./pages/AddRepositoryPage";
 import { FalsePositivesPage } from "./pages/FalsePositivesPage";
 
 export function App() {
@@ -19,10 +18,10 @@ export function App() {
     <Routes>
       {/* Public */}
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/onboarding" element={<OnboardingPage />} />
 
       {/* Everything else requires an authenticated session */}
       <Route element={<ProtectedRoute />}>
+        <Route path="/onboarding" element={<OnboardingPage />} />
         <Route element={<AppShell />}>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -36,7 +35,7 @@ export function App() {
           <Route path="/pull-requests/:iid" element={<PullRequestDetailPage />} />
           <Route path="/metricas" element={<MetricsPage />} />
           <Route path="/configuracion" element={<ConfigPage />} />
-          <Route path="/repositories/add" element={<AddRepositoryPage />} />
+          <Route path="/repositories/add" element={<Navigate to="/onboarding" replace />} />
         </Route>
       </Route>
 
