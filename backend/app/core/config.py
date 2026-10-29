@@ -11,7 +11,11 @@ class Settings(BaseSettings):
     ollama_url: str = "http://localhost:11434"
     secret_key: str = "dev-secret-key-change-in-production"
 
-    semgrep_rules: str = "p/owasp-top-ten"  # R8: scope to OWASP Top 10
+    # p/default over p/owasp-top-ten: on the 2026-10-29 sample set it caught 16/19
+    # vulnerable files vs 9/19 (owasp-top-ten misses e.g. sqlite3 SQLi, pickle,
+    # eval). Same coverage as `auto`, which the eval harness uses, but `auto`
+    # forces --metrics=on, sending usage data to semgrep.dev.
+    semgrep_rules: str = "p/default"
     semgrep_timeout_seconds: int = 300
     trivy_timeout_seconds: int = 600
     gitleaks_timeout_seconds: int = 300
@@ -49,6 +53,10 @@ class Settings(BaseSettings):
     gitlab_public_url: str = "http://localhost:8929"
     oauth_redirect_uri: str = "http://localhost:8000/api/v1/auth/gitlab/callback"
     dashboard_url: str = "http://localhost:5173"  # where to send the user post-login
+    # Base URL GitLab uses to reach this backend when delivering webhooks. It is
+    # the server-to-server address (the compose service name), unrelated to
+    # the browser-facing dashboard URL.
+    webhook_base_url: str = "http://app:8000"
 
     # Signed session cookie. Change in production.
     session_secret: str = "dev-session-secret-change-in-production"

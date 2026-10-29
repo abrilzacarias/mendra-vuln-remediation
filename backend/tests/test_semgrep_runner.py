@@ -7,7 +7,13 @@ import shutil
 
 import pytest
 
-from app.engines.semgrep import _extract_cwe_id, _extract_cwe_name, _normalize_severity, run_semgrep
+from app.engines.semgrep import (
+    _extract_cwe_id,
+    _extract_cwe_name,
+    _normalize_severity,
+    parse_finding,
+    run_semgrep,
+)
 from app.models.finding import FindingSeverity
 
 
@@ -82,3 +88,20 @@ def test_normalize_severity_error():
 
 def test_normalize_severity_unknown_defaults_to_info():
     assert _normalize_severity("UNKNOWN") == FindingSeverity.info
+
+
+def test_parse_finding_stores_repo_relative_path_and_language(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "demo.py").write_text("import os\n")
+    raw = {
+        "check_id": "python.lang.security.audit.subprocess-shell-true",
+        "path": str(tmp_path / "pkg" / "demo.py"),
+        "start": {"line": 1},
+        "end": {"line": 1},
+        "extra": {"severity": "ERROR", "message": "m", "metadata": {}},
+    }
+
+    f = parse_finding(raw, "scan", "repo", repo_path=tmp_path)
+
+    assert f.file_path == "pkg/demo.py"
+    assert f.language == "python"

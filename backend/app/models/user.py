@@ -82,6 +82,10 @@ class User(Base, TimestampMixin):
     # transparent (reads return plaintext; writes encrypt before INSERT).
     # The column is widened to 1024 to fit the Fernet envelope (~1.4x base64).
     gitlab_access_token: Mapped[str] = mapped_column(EncryptedString(1024), nullable=False)
+    # GitLab OAuth access tokens live 2 h; the refresh token renews them so
+    # actions taken on the reviewer's behalf (merge, mark ready) keep working.
+    gitlab_refresh_token: Mapped[str | None] = mapped_column(EncryptedString(1024), nullable=True)
+    gitlab_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     repositories: Mapped[list[Repository]] = relationship(

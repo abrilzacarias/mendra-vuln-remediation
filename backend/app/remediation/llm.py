@@ -17,6 +17,7 @@ import structlog
 from app.core.config import settings
 from app.models.finding import Finding
 from app.remediation.rag import get_rag_context
+from app.remediation.redact import REDACTION_MARKER
 
 log = structlog.get_logger()
 
@@ -116,7 +117,10 @@ def propose_patch(
     if overflow_abstention is not None:
         return overflow_abstention
 
-    patch = _parse_response(result.content, expected_cwe=finding.cwe_id or "")
+    patch = _parse_response(
+        result.content, expected_cwe=finding.cwe_id or "",
+        prompt_was_redacted=REDACTION_MARKER in target_unit,
+    )
     patch.prompt_tokens = result.prompt_eval_count
     log.info(
         "llm.response",
@@ -254,7 +258,7 @@ _REQUIRED_KEYS = {
 }
 
 
-def _parse_response(raw: str, expected_cwe: str) -> Patch:
+def _parse_response(raw: str, expected_cwe: str, prompt_was_redacted: bool = True) -> Patch:
     if not raw or not raw.strip():
         return Patch.abstention("Empty response from model", cwe=expected_cwe, failure=MALFORMED)
 
@@ -291,8 +295,10 @@ def _parse_response(raw: str, expected_cwe: str) -> Patch:
     # Safety net for the redaction scheme (app/remediation/redact.py): if the
     # LLM echoed back the <REDACTED:...> placeholder instead of replacing it
     # with an env-var read, publishing fixed_code would write literal
-    # "<REDACTED:...>" into the real file. Treat as abstention.
-    if "<REDACTED:" in str(obj.get("fixed_code", "")):
+    # "<REDACTED:...>" into the real file. Treat as abstention. Only when the
+    # prompt was actually redacted: otherwise the marker is the model masking a
+    # value on purpose (e.g. not logging a password) and the gates judge it.
+    if prompt_was_redacted and REDACTION_MARKER in str(obj.get("fixed_code", "")):
         return Patch.abstention(
             "Model echoed the <REDACTED:…> placeholder; fix did not actually "
             "replace the exposed secret with an env-var read",

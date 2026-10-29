@@ -277,3 +277,18 @@ def test_abstention_factory():
     assert p.residual_risk == "hardware too small"
     assert p.confidence == 0.0
     assert p.fixed_code == ""
+
+
+def test_redaction_marker_is_allowed_when_the_prompt_was_not_redacted():
+    """A non-secret finding (e.g. a password written to a log) never had its
+    prompt redacted; a fix that masks the value with the marker is the model's
+    own choice and must reach the gates instead of being thrown away."""
+    from app.remediation.llm import _parse_response
+    masked = json.dumps({
+        "can_fix": True, "cwe": "CWE-532",
+        "explanation": "stop logging the password", "change_summary": "x",
+        "confidence": 0.9, "residual_risk": "",
+        "fixed_code": 'logging.info("login attempt with password <REDACTED:password>")\n',
+    })
+    patch_obj = _parse_response(masked, expected_cwe="CWE-532", prompt_was_redacted=False)
+    assert patch_obj.can_fix is True

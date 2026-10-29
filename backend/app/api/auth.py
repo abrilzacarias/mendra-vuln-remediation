@@ -26,6 +26,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.gitlab_oauth import store_tokens
 from app.core.database import get_db
 from app.models.user import User
 
@@ -84,7 +85,8 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
         log.error("oauth.token_exchange_rejected", status=resp.status_code, body=resp.text[:300])
         raise HTTPException(502, f"GitLab rejected the token exchange: {resp.text[:200]}")
 
-    access_token = resp.json().get("access_token")
+    token_response = resp.json()
+    access_token = token_response.get("access_token")
     if not access_token:
         raise HTTPException(502, "GitLab response missing access_token")
 
@@ -105,7 +107,7 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
         user.email = profile.get("email")
         user.name = profile.get("name")
         user.avatar_url = profile.get("avatar_url")
-        user.gitlab_access_token = access_token
+        store_tokens(user, token_response)
         user.last_login_at = now
     else:
         user = User(
@@ -117,6 +119,7 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
             gitlab_access_token=access_token,
             last_login_at=now,
         )
+        store_tokens(user, token_response)
         db.add(user)
     db.commit()
     db.refresh(user)

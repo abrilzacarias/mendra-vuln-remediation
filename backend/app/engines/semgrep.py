@@ -84,6 +84,8 @@ def parse_finding(
     """
     from app.engines.fingerprint import semgrep_fingerprint
 
+    if repo_path is not None:
+        raw = _relative_to_repo(raw, Path(repo_path))
     extra = raw.get("extra", {})
     meta = extra.get("metadata", {})
 
@@ -99,10 +101,36 @@ def parse_finding(
         file_path=raw.get("path", ""),
         start_line=raw.get("start", {}).get("line", 0),
         end_line=raw.get("end", {}).get("line", 0),
-        language=extra.get("language") or extra.get("lang"),
+        language=extra.get("language") or extra.get("lang") or _language_from_path(raw.get("path", "")),
         raw_output=raw,
         fingerprint=semgrep_fingerprint(raw, repo_path),
     )
+
+
+def _relative_to_repo(raw: dict[str, Any], repo_path: Path) -> dict[str, Any]:
+    """Semgrep echoes back the absolute scan-dir path. Every consumer joins
+    `repo_root / finding.file_path` against a *different* checkout (validator
+    scratch copy, GATE-02 re-run, publish re-clone, GitLab commit API), and the
+    fingerprint must be stable across scan dirs — so store it repo-relative."""
+    p = raw.get("path", "")
+    try:
+        rel = Path(p).resolve().relative_to(repo_path.resolve()).as_posix()
+    except (ValueError, OSError):
+        return raw
+    return {**raw, "path": rel}
+
+
+# Semgrep's JSON output carries no language field; without one the RF-VAL-01
+# compile check is skipped.
+_EXT_LANGUAGE = {
+    ".py": "python",
+    ".ts": "typescript", ".tsx": "typescript",
+    ".js": "javascript", ".jsx": "javascript",
+}
+
+
+def _language_from_path(path: str) -> str | None:
+    return _EXT_LANGUAGE.get(Path(path).suffix.lower())
 
 
 def _extract_cwe_id(metadata: dict[str, Any]) -> str | None:

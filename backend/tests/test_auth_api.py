@@ -51,6 +51,8 @@ def test_health_is_public(client):
 
 def test_login_redirects_to_gitlab(client, monkeypatch):
     monkeypatch.setattr(settings, "gitlab_oauth_client_id", "test-client-id")
+    # Pin the browser-facing URL: the machine's .env must not decide the outcome.
+    monkeypatch.setattr(settings, "gitlab_public_url", "http://localhost:8929")
     r = client.get("/api/v1/auth/gitlab/login", follow_redirects=False)
     assert r.status_code in (302, 307)
     location = r.headers["location"]

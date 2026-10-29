@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.auth import current_user
 from app.core.database import get_db
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun
@@ -13,7 +14,9 @@ from app.schemas.scan import (
 )
 from app.worker.tasks import scan_repository_task
 
-router = APIRouter(prefix="/api/v1", tags=["scans"])
+# Manual scan and repository endpoints expose findings and trigger work; same
+# session requirement as the rest of the dashboard API.
+router = APIRouter(prefix="/api/v1", tags=["scans"], dependencies=[Depends(current_user)])
 
 
 @router.post("/repositories", response_model=RepositoryResponse, status_code=201)

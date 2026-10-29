@@ -47,6 +47,13 @@ def apply_patch(original: str, fixed_unit: str, start_line: int, end_line: int) 
     block before splicing the rest. The GATE-02 stdlib_whitelist exception
     then accepts the resulting out-of-scope import hunk.
     """
+    # The model always answers with \n. Splicing that into a file that uses
+    # \r\n throughout would mix endings, and the MR would show every line as
+    # changed, so a consistently CRLF file is spliced as LF and converted back.
+    if "\r\n" in original and original.count("\n") == original.count("\r\n"):
+        lf = apply_patch(original.replace("\r\n", "\n"), fixed_unit.replace("\r\n", "\n"), start_line, end_line)
+        return lf.replace("\n", "\r\n")
+
     if start_line <= 0 or end_line <= 0 or start_line > end_line:
         # No valid range → caller probably wants whole-file replace
         return fixed_unit if fixed_unit.endswith("\n") else fixed_unit + "\n"

@@ -25,6 +25,7 @@ from app.api.auth import current_user
 from app.api.dashboard import _provider_from_url
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.gitlab_oauth import fresh_access_token
 from app.models.repository import Repository
 from app.models.user import User
 from app.schemas.repositories import (
@@ -67,7 +68,7 @@ def list_accessible_repos(
                     "order_by": "last_activity_at",
                     "sort": "desc",
                 },
-                headers={"Authorization": f"Bearer {user.gitlab_access_token}"},
+                headers={"Authorization": f"Bearer {fresh_access_token(db, user)}"},
                 timeout=15,
             )
         except httpx.RequestError as exc:
@@ -130,7 +131,7 @@ def connect_repository(
     # Verify the user can see this project (and get its real metadata)
     gl = httpx.get(
         f"{settings.gitlab_url}/api/v4/projects/{body.gitlab_project_id}",
-        headers={"Authorization": f"Bearer {user.gitlab_access_token}"},
+        headers={"Authorization": f"Bearer {fresh_access_token(db, user)}"},
         timeout=15,
     )
     if gl.status_code == 404:
@@ -213,9 +214,9 @@ def _register_webhook(user: User, project_id: int, secret: str) -> None:
             f"{settings.gitlab_url}/api/v4/projects/{project_id}/hooks",
             headers={"Authorization": f"Bearer {user.gitlab_access_token}"},
             json={
-                "url": f"{settings.dashboard_url.replace(':5173', ':8000')}/api/v1/webhooks/gitlab",
+                "url": f"{settings.webhook_base_url.rstrip('/')}/api/v1/webhooks/gitlab",
                 "token": secret,
-                "push_events": True,
+                "push_events": False,
                 "merge_requests_events": True,
                 "enable_ssl_verification": False,
             },
