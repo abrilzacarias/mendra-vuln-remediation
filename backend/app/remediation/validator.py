@@ -169,10 +169,12 @@ def _check_typescript(file_path: Path) -> tuple[bool | None, str | None]:
     try:
         # --log-level=silent silences the "warnings only" prefix we don't want
         # in the DB. --bundle=false (default) keeps us at parse-level.
+        # The source goes through stdin: esbuild >= 0.18 rejects a bare
+        # --loader next to a file path.
         result = subprocess.run(
-            [*esbuild_cmd, f"--loader={loader}", "--log-level=error", str(file_path)],
+            [*esbuild_cmd, f"--loader={loader}", "--log-level=error", f"--sourcefile={file_path.name}"],
             capture_output=True, text=True, timeout=15,
-            stdin=subprocess.DEVNULL,
+            input=file_path.read_text(encoding="utf-8"),
             # Direct stdout to /dev/null equivalent — we only care about the
             # exit code and stderr; the transformed JS is noise here.
             env={**os.environ, "NO_COLOR": "1"},
