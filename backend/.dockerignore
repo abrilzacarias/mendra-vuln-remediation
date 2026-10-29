@@ -1,0 +1,10 @@
+# The eval harness clones vulnerable projects with their own virtualenvs into
+# eval/workspaces; Docker cannot read some of those links and the build fails.
+# docker-compose bind-mounts ./backend at runtime, so the image only needs the
+# dependencies installed from pyproject.toml.
+eval/workspaces/
+eval/out/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/

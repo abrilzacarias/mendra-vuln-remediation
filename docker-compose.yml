@@ -71,7 +71,11 @@ services:
     hostname: gitlab
     environment:
       GITLAB_OMNIBUS_CONFIG: |
-        external_url 'http://gitlab'
+        # Browser-facing URL GitLab builds its links and redirects from. With a
+        # port in it nginx would follow, so pin nginx to the container port the
+        # compose mapping (8929:80) expects.
+        external_url '${GITLAB_EXTERNAL_URL:-http://localhost:8929}'
+        nginx['listen_port'] = 80
         gitlab_rails['gitlab_shell_ssh_port'] = 2224
         # Trim memory for dev — these settings are not for production.
         puma['worker_processes'] = 2
