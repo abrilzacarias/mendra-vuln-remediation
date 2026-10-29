@@ -4,7 +4,10 @@ import { findingsApi, patchesApi } from "../api/endpoints";
 import type { FindingDetail, PatchDetail } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { DiffView } from "../components/DiffView";
+import { useConfirm } from "../components/ConfirmDialog";
+import { FalsePositiveButton, MergeButton, OverrideButton, ReadyButton } from "../components/PatchActionButtons";
 import { useI18n } from "../i18n";
+import { patchStateLabel, patchStateTag } from "../patchState";
 
 const Check = (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -33,6 +36,8 @@ export function FindingDetailPage() {
   const sevClass = sevKey === "critical" ? "crit" : sevKey === "high" ? "high" : sevKey === "medium" ? "med" : "low";
   const identifier = data.cwe_id || data.rule_id;
   const latest = data.latest_patch;
+  const title = data.cwe_name || data.message;
+  const location = data.start_line > 0 ? `${data.file_path}:${data.start_line}` : data.file_path;
 
   return (
     <>
@@ -44,57 +49,37 @@ export function FindingDetailPage() {
           </Link>{" "}
           / <span className="mono">{identifier}</span>
         </div>
-        <h1 style={{ marginTop: 6, fontSize: 24 }}>{data.message}</h1>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10, alignItems: "center" }}>
+        <h1 style={{ marginTop: 6, fontSize: 24 }}>{title}</h1>
+        {title !== data.message && <p className="mu" style={{ marginTop: 8, maxWidth: 760 }}>{data.message}</p>}
+        {data.pkg_name && (
+          <div className="mono" style={{ fontSize: 13, marginTop: 8 }}>
+            {data.pkg_name}@{data.installed_version}
+            {data.fixed_version && (
+              <>{" "}<span className="mu">→</span>{" "}<span style={{ color: "var(--success)" }}>{data.fixed_version}</span></>
+            )}
+          </div>
+        )}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12, alignItems: "center" }}>
           <span className={`sev ${sevClass}`}>{t(`severity.${sevKey}`)}</span>
           <span className="tag mono">{identifier}</span>
           <span className="tag">{engineLabel(data.engine, t)}</span>
-          {latest && <span className="tag t-ac">● {patchStateHuman(latest.state, t)}</span>}
-          {latest?.published_mr_iid && (
-            <Link to={`/pull-requests/${latest.published_mr_iid}`} className="tag">
-              PR #{latest.published_mr_iid} →
-            </Link>
+          {data.false_positive ? (
+            <span className="tag t-no">{t("findingDetail.falsePositiveTag")}</span>
+          ) : latest && (
+            <span className={patchStateTag(latest.state, { draft: latest.mr_draft, duplicate: Boolean(latest.duplicate_of_finding_id) })}>
+              {patchStateLabel(latest.state, t, { draft: latest.mr_draft, duplicate: Boolean(latest.duplicate_of_finding_id) })}
+            </span>
           )}
         </div>
       </div>
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
         <div style={{ flex: "999 1 520px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
-          <section className="card">
-            <h2 style={{ marginBottom: 8 }}>{t("findingDetail.description")}</h2>
-            <p className="mu" style={{ maxWidth: 760 }}>{data.message}</p>
-            {data.pkg_name && (
-              <div className="mono" style={{ fontSize: 13, marginTop: 10 }}>
-                {data.pkg_name}@{data.installed_version}
-                {data.fixed_version && (
-                  <>{" "}<span className="mu">→</span>{" "}<span style={{ color: "var(--success)" }}>{data.fixed_version}</span></>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="card">
-            <h2 style={{ marginBottom: 8 }}>{t("findingDetail.location")}</h2>
-            <div className="mono" style={{ fontSize: 13 }}>
-              {data.file_path}
-              {data.start_line > 0 && (
-                <span className="mu">
-                  {" "}· {t("findingDetail.linesLabel", { start: data.start_line, end: data.end_line || data.start_line })}
-                </span>
-              )}
-            </div>
-          </section>
-
           {latest ? (
             <RemediationSection finding={data} patch={latest} diffMode={diffMode} onToggleDiff={setDiffMode} />
           ) : (
-            <section className="card">
-              <h2 style={{ marginBottom: 8 }}>{t("findingDetail.noPatch")}</h2>
-              <p className="mu" style={{ fontSize: 13 }}>{t("findingDetail.noPatchHint")}</p>
-              <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                <button type="button" className="btn sm">{t("findingDetail.generatePatch")}</button>
-                <button type="button" className="btn sm gh">{t("findingDetail.markFalsePositive")}</button>
-              </div>
+            <section className="card" style={{ borderStyle: "dashed" }}>
+              <h2>{t("findingDetail.noPatch")}</h2>
             </section>
           )}
 
@@ -114,41 +99,31 @@ export function FindingDetailPage() {
           )}
         </div>
 
-        <aside style={{ flex: "1 1 320px", maxWidth: 380, minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
-          <section className="card">
-            <h2 style={{ marginBottom: 12 }}>{t("findingDetail.classification")}</h2>
-            <dl className="kv">
-              <dt>{t("findingDetail.classSeverity")}</dt>
-              <dd><span className={`sev ${sevClass}`}>{t(`severity.${sevKey}`)}</span></dd>
-              <dt>{t("findingDetail.classIdentifier")}</dt>
-              <dd className="mono">{identifier}</dd>
-              {data.cwe_name && (<><dt>{t("findingDetail.classCwe")}</dt><dd><span className="mu" style={{ fontSize: 12 }}>{data.cwe_name}</span></dd></>)}
-              {latest && (<><dt>{t("findingDetail.classConfidence")}</dt><dd>{Math.round(latest.confidence * 100)}%</dd></>)}
-              <dt>{t("findingDetail.classBranch")}</dt>
-              <dd className="mono">main</dd>
-              <dt>{t("findingDetail.classRule")}</dt>
-              <dd className="mono" style={{ fontSize: 12 }}>{data.rule_id}</dd>
-            </dl>
-          </section>
-
-          {latest && (
-            <section className="card">
-              <h2 style={{ marginBottom: 8 }}>{t("findingDetail.actions")}</h2>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {latest.published_mr_iid && (
-                  <Link className="btn pri w" to={`/pull-requests/${latest.published_mr_iid}`}>
-                    {t("findingDetail.viewPr", { iid: latest.published_mr_iid })}
-                  </Link>
-                )}
-                {latest.state === "needs_review" && !latest.published_mr_iid && (
-                  <ReviewActions patchId={latest.id} onDone={reload} />
-                )}
-                <button type="button" className="btn sm gh">{t("findingDetail.regenerate")}</button>
-                <button type="button" className="btn sm gh">{t("findingDetail.markFalsePositive")}</button>
-                <button type="button" className="btn sm gh">{t("findingDetail.ignore")}</button>
-              </div>
+        <aside style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
+          {(data.false_positive || canMarkFalsePositive(latest) || (latest && hasActions(latest))) && (
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {data.false_positive ? (
+                <FalsePositiveButton findingId={data.id} marked onDone={reload} />
+              ) : (
+                <>
+                  {latest && <PatchActions patch={latest} onDone={reload} />}
+                  {canMarkFalsePositive(latest) && <FalsePositiveButton findingId={data.id} marked={false} onDone={reload} />}
+                </>
+              )}
             </section>
           )}
+
+          <section className="card">
+            <dl className="kv">
+              <dt>{t("findingDetail.classFile")}</dt>
+              <dd className="mono">{location}</dd>
+              <dt>{t("findingDetail.classBranch")}</dt>
+              <dd className="mono">{data.branch ?? "—"}</dd>
+              <dt>{t("findingDetail.classRule")}</dt>
+              <dd className="mono" style={{ fontSize: 12 }}>{data.rule_id}</dd>
+              {latest?.fixed_code && (<><dt>{t("findingDetail.classConfidence")}</dt><dd>{Math.round(latest.confidence * 100)}%</dd></>)}
+            </dl>
+          </section>
         </aside>
       </div>
     </>
@@ -163,38 +138,41 @@ function RemediationSection({
   diffMode: "side-by-side" | "unified";
   onToggleDiff: (m: "side-by-side" | "unified") => void;
 }) {
-  const { t, rel } = useI18n();
+  const { t } = useI18n();
+  const isDiscarded = (patch.state === "rejected" || patch.state === "discarded") && !patch.duplicate_of_finding_id;
   return (
     <>
-      <section className="card" id="remediacion" style={{ borderColor: "#3A3578", background: "#12112B" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 10 }}>
-          <h2>{t("findingDetail.remediation.title")}</h2>
-          <span className="mu mono" style={{ fontSize: 12 }}>
-            {t("findingDetail.remediation.bySubtitle", {
-              model: patch.llm_model || "local",
-              rel: rel(patch.created_at),
-            })}
-          </span>
-        </div>
-        <p className="mu" style={{ fontSize: 13, marginBottom: 12, maxWidth: 760, whiteSpace: "pre-wrap" }}>
-          {patch.explanation}
-        </p>
-      </section>
+      {isDiscarded && patch.discard_reason && (
+        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
+          <h2 style={{ marginBottom: 6 }}>{t("findingDetail.remediation.discardReason")}</h2>
+          <p className="mu" style={{ fontSize: 13, maxWidth: 820 }}>{patch.discard_reason}</p>
+        </section>
+      )}
 
-      <section aria-label={t("findingDetail.remediation.title")} className="vgrid">
-        <ValidationTile ok={patch.val01_compiles} okKey="syntaxValid" failKey="syntaxInvalid" neutralKey="syntaxPending" error={patch.val01_error ?? undefined} />
-        <ValidationTile ok={patch.val01_tests_pass} okKey="testsPass" failKey="testsFail" neutralKey="testsPending" />
-        <ValidationTile ok={patch.gate02_rule_cleared} okKey="ruleCleared" failKey="ruleStillFires" neutralKey="ruleCheckPending" />
-        <ValidationTile ok={patch.gate02_diff_in_scope} okKey="diffInScope" failKey="diffOutScope" neutralKey="diffCheckPending" />
-      </section>
+      {patch.explanation && (
+        <section className="card" id="remediacion">
+          <h2 style={{ marginBottom: 8 }}>{t("findingDetail.remediation.title")}</h2>
+          <p className="mu" style={{ fontSize: 13, maxWidth: 760, whiteSpace: "pre-wrap" }}>{patch.explanation}</p>
+        </section>
+      )}
 
+      {patch.fixed_code && (
+        <section aria-label={t("findingDetail.remediation.title")} className="vgrid">
+          <ValidationTile ok={patch.val01_compiles} okKey="syntaxValid" failKey="syntaxInvalid" neutralKey="syntaxPending" error={patch.val01_error ?? undefined} />
+          <ValidationTile ok={patch.val01_tests_pass} okKey="testsPass" failKey="testsFail" neutralKey="testsPending" />
+          <ValidationTile ok={patch.gate02_rule_cleared} okKey="ruleCleared" failKey="ruleStillFires" neutralKey="ruleCheckPending" />
+          <ValidationTile ok={patch.gate02_diff_in_scope} okKey="diffInScope" failKey="diffOutScope" neutralKey="diffCheckPending" />
+        </section>
+      )}
+
+      {patch.fixed_code && (
       <section>
         <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 10 }}>
-          <h2>
-            {t("findingDetail.remediation.changesIn", { file: finding.file_path })}
+          <h2 className="mono" style={{ fontWeight: 500 }}>
+            {finding.file_path}
             {patch.unit_start_line > 0 && (
-              <span className="mu" style={{ fontWeight: 400 }}>
-                {" "}· {t("findingDetail.linesLabel", { start: patch.unit_start_line, end: patch.unit_end_line })}
+              <span className="mu">
+                :{patch.unit_start_line}{patch.unit_end_line > patch.unit_start_line ? `–${patch.unit_end_line}` : ""}
               </span>
             )}
           </h2>
@@ -215,26 +193,14 @@ function RemediationSection({
             startLine={patch.unit_start_line || 1}
           />
         ) : (
-          <section className="card" style={{ borderStyle: "dashed" }}>
-            <h2 style={{ marginBottom: 6 }}>{t("findingDetail.remediation.diffUnavailable")}</h2>
-            <p className="mu" style={{ fontSize: 13, marginBottom: 10 }}>
-              {t("findingDetail.remediation.diffUnavailableHint")}
-            </p>
-            <pre className="code" style={{ padding: "16px 18px", margin: 0, whiteSpace: "pre" }}>
-              {patch.fixed_code}
-            </pre>
-          </section>
+          <pre className="code" style={{ padding: "16px 18px", margin: 0, whiteSpace: "pre" }}>
+            {patch.fixed_code}
+          </pre>
         )}
       </section>
-
-      {patch.state === "rejected" && patch.discard_reason && (
-        <section className="card">
-          <h2 style={{ marginBottom: 8 }}>{t("findingDetail.remediation.discardReason")}</h2>
-          <p className="mu" style={{ fontSize: 13, maxWidth: 820 }}>{patch.discard_reason}</p>
-        </section>
       )}
 
-      {patch.residual_risk && (
+      {patch.residual_risk && !(patch.state === "discarded" && patch.residual_risk === patch.discard_reason) && (
         <section className="card">
           <h2 style={{ marginBottom: 8 }}>{t("findingDetail.remediation.residualRisk")}</h2>
           <p className="mu" style={{ fontSize: 13, maxWidth: 820 }}>{patch.residual_risk}</p>
@@ -258,10 +224,7 @@ function ValidationTile({
     return (
       <div className="vi">
         <span className="ic">{Check}</span>
-        <div>
-          <div style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${okKey}`)}</div>
-          <div className="mu mono" style={{ fontSize: 12 }}>{t("findingDetail.remediation.syntaxValidSub")}</div>
-        </div>
+        <div style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${okKey}`)}</div>
       </div>
     );
   }
@@ -271,7 +234,7 @@ function ValidationTile({
         <span className="ic" style={{ background: "#2B1019", borderColor: "#5A1F31", color: "#FF8CA0" }}>✕</span>
         <div>
           <div style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${failKey}`)}</div>
-          <div className="mu mono" style={{ fontSize: 12 }}>{error ?? ""}</div>
+          {error && <div className="mu mono" style={{ fontSize: 12 }}>{error}</div>}
         </div>
       </div>
     );
@@ -279,9 +242,7 @@ function ValidationTile({
   return (
     <div className="vi" style={{ borderColor: "var(--border)", background: "var(--panel-2)" }}>
       <span className="ic" style={{ background: "transparent", borderColor: "var(--border)", color: "var(--muted)" }}>—</span>
-      <div>
-        <div style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${neutralKey}`)}</div>
-      </div>
+      <div className="mu" style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${neutralKey}`)}</div>
     </div>
   );
 }
@@ -293,19 +254,71 @@ function engineLabel(engine: string, t: ReturnType<typeof useI18n>["t"]): string
   return engine;
 }
 
-function patchStateHuman(state: string, t: ReturnType<typeof useI18n>["t"]): string {
-  switch (state) {
-    case "validated":    return t("patchState.readyLong");
-    case "published":    return t("patchState.publishedLong");
-    case "proposed":     return t("patchState.generatingLong");
-    case "needs_review": return t("patchState.needsReviewLong");
-    case "discarded":    return t("patchState.discardedLong");
-    default:             return state;
+/** A false-positive verdict only makes sense while no MR is in flight or merged. */
+function canMarkFalsePositive(patch: PatchDetail | null): boolean {
+  return !patch || !["published", "merged", "validated", "proposed"].includes(patch.state);
+}
+
+function hasActions(patch: PatchDetail): boolean {
+  if (patch.duplicate_of_finding_id) return true;
+  switch (patch.state) {
+    case "published":
+    case "merged":
+    case "closed":       return patch.published_mr_iid !== null;
+    case "needs_review": return true;
+    case "rejected":
+    case "discarded":    return patch.can_fix && Boolean(patch.fixed_code);
+    default:             return false;
+  }
+}
+
+/** The actions on offer follow the patch's lifecycle (RF-VAL-02): every path
+ *  that lands code goes through an MR a person acts on. */
+function PatchActions({ patch, onDone }: { patch: PatchDetail; onDone: () => void }) {
+  const { t } = useI18n();
+  const mrIid = patch.published_mr_iid;
+  const viewPr = (primary: boolean) =>
+    mrIid !== null && (
+      <Link className={primary ? "btn pri w" : "btn sm gh"} to={`/pull-requests/${mrIid}`}>
+        {t("findingDetail.viewPr", { iid: mrIid })}
+      </Link>
+    );
+
+  if (patch.duplicate_of_finding_id) {
+    return (
+      <Link className="btn pri w" to={`/hallazgos/${patch.duplicate_of_finding_id}`}>
+        {t("findingDetail.viewOriginal")}
+      </Link>
+    );
+  }
+
+  switch (patch.state) {
+    case "published":
+      if (mrIid === null) return null;
+      return (
+        <>
+          {patch.mr_draft
+            ? <ReadyButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
+            : <MergeButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />}
+          {viewPr(false)}
+        </>
+      );
+    case "merged":
+    case "closed":
+      return <>{viewPr(true)}</>;
+    case "needs_review":
+      return <ReviewActions patchId={patch.id} onDone={onDone} />;
+    case "rejected":
+    case "discarded":
+      return <OverrideButton patchId={patch.id} reason={patch.discard_reason ?? null} onDone={onDone} />;
+    default:
+      return null;
   }
 }
 
 function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => void }) {
   const { t } = useI18n();
+  const [confirm, dialog] = useConfirm();
   const [busy, setBusy] = useState<"approve" | "discard" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -323,11 +336,18 @@ function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => voi
   }
 
   async function discard() {
-    if (!window.confirm(t("findingDetail.discardConfirm"))) return;
+    const answer = await confirm({
+      title: t("findingDetail.discardPatch"),
+      body: t("findingDetail.discardConfirm"),
+      confirmLabel: t("findingDetail.discardPatch"),
+      tone: "danger",
+      input: { label: t("findingDetail.discardReasonLabel") },
+    });
+    if (!answer.ok) return;
     setBusy("discard");
     setError(null);
     try {
-      await patchesApi.discard(patchId);
+      await patchesApi.discard(patchId, answer.value || undefined);
       onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("findingDetail.discardFailed"));
@@ -359,6 +379,7 @@ function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => voi
           {error}
         </div>
       )}
+      {dialog}
     </>
   );
 }

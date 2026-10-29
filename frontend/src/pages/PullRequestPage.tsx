@@ -4,6 +4,7 @@ import { pullRequestsApi } from "../api/endpoints";
 import type { PullRequestSummary } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 
 type Tab = "opened" | "merged" | "closed";
 
@@ -16,9 +17,11 @@ const TABS: readonly { key: Tab; labelKey: string }[] = [
 export function PullRequestPage() {
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>("opened");
+  const repoState = useRepos();
+  const repositoryId = repoState.status === "ready" ? repoState.selected?.id : undefined;
   const { status, data, error, reload } = useAsync<PullRequestSummary[]>(
-    () => pullRequestsApi.list(tab),
-    [tab]
+    () => pullRequestsApi.list(tab, repositoryId),
+    [tab, repositoryId]
   );
 
   return (
@@ -59,8 +62,7 @@ export function PullRequestPage() {
 
       {status === "ok" && (data?.length ?? 0) === 0 && (
         <section className="card">
-          <h2 style={{ marginBottom: 8 }}>{t("pullRequests.none")}</h2>
-          <p className="mu" style={{ fontSize: 13 }}>{t("pullRequests.noneHint")}</p>
+          <h2>{t("pullRequests.none")}</h2>
         </section>
       )}
 

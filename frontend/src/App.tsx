@@ -12,6 +12,7 @@ import { PullRequestDetailPage } from "./pages/PullRequestDetailPage";
 import { MetricsPage } from "./pages/MetricsPage";
 import { ConfigPage } from "./pages/ConfigPage";
 import { AddRepositoryPage } from "./pages/AddRepositoryPage";
+import { FalsePositivesPage } from "./pages/FalsePositivesPage";
 
 export function App() {
   return (
@@ -28,6 +29,7 @@ export function App() {
           <Route path="/hallazgos" element={<Navigate to="/hallazgos/sca" replace />} />
           <Route path="/hallazgos/sast" element={<FindingsSastPage />} />
           <Route path="/hallazgos/sca" element={<FindingsScaPage />} />
+          <Route path="/hallazgos/falsos-positivos" element={<FalsePositivesPage />} />
           <Route path="/hallazgos/:id" element={<FindingDetailPage />} />
           <Route path="/hallazgos/:id/remediacion" element={<FindingDetailPage />} />
           <Route path="/pull-requests" element={<PullRequestPage />} />

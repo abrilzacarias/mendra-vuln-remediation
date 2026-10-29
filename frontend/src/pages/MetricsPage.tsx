@@ -8,7 +8,7 @@ import { useI18n } from "../i18n";
 type Period = "4w" | "12w" | "6mo";
 
 export function MetricsPage() {
-  const { t, num } = useI18n();
+  const { t, num, plural } = useI18n();
   const [period, setPeriod] = useState<Period>("12w");
   const { status, data, error, reload } = useAsync<MetricsResponse>(() => metricsApi.get(period), [period]);
 
@@ -53,8 +53,8 @@ export function MetricsPage() {
             <div className="scroll">
               <div className="tr h" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
                 <span>{t("metrics.headerType")}</span>
-                <span>{t("metrics.headerTp")}</span>
-                <span>{t("metrics.headerTn")}</span>
+                <span title={t("metrics.kpis.caption_rule_cleared_proxy_rate")}>{t("metrics.headerTp")}</span>
+                <span title={t("metrics.kpis.caption_true_negative_rate")}>{t("metrics.headerTn")}</span>
                 <span>{t("metrics.headerSyntax")}</span>
                 <span>{t("metrics.headerFunctional")}</span>
                 <span>{t("metrics.headerTime")}</span>
@@ -66,10 +66,7 @@ export function MetricsPage() {
               )}
               {data.breakdown.map((row) => (
                 <div key={row.engine} className="tr" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
-                  <span style={{ fontWeight: 500 }}>
-                    {row.engine}{" "}
-                    <span className="mu">· {row.engine === "SAST" ? t("metrics.sastSubtitle") : t("metrics.scaSubtitle")}</span>
-                  </span>
+                  <span style={{ fontWeight: 500 }}>{row.engine}</span>
                   <span className="mono">{formatPct(row.rule_cleared_proxy_pct, num)}</span>
                   <span className="mono">{formatPct(row.tn_pct ?? null, num)}</span>
                   <span className="mono">{formatPct(row.syntactic_pct, num)}</span>
@@ -78,14 +75,7 @@ export function MetricsPage() {
                 </div>
               ))}
             </div>
-            <p className="mu" style={{ fontSize: 12, marginTop: 12 }}>
-              {t("metrics.disclaimer")}
-              {" "}
-              {t("metrics.sampleNote", {
-                sample: data.sample_size === 1 ? "1 patch" : `${data.sample_size} patches`,
-                period: t(`metrics.period.${period}`),
-              })}
-            </p>
+            <p className="mu" style={{ fontSize: 12, marginTop: 12 }}>{plural("metrics.sample", data.sample_size)}</p>
           </section>
         </>
       )}
@@ -112,10 +102,9 @@ function KpiCard({ k }: { k: KpiValue }) {
       : null;
   return (
     <div className="card kpi">
-      <span className="lab">{label}</span>
+      <span className="lab" title={caption} style={{ cursor: "help" }}>{label}</span>
       <span className="big mono">{value}</span>
       {counts && <span className="mu mono" style={{ fontSize: 11 }}>{counts}</span>}
-      <span className="mu" style={{ fontSize: 12 }}>{caption}</span>
     </div>
   );
 }

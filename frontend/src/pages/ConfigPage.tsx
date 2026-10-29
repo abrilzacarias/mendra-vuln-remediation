@@ -22,21 +22,15 @@ export function ConfigPage() {
 
   return (
     <>
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-        <div>
-          <div className="crumb">
-            <Link to="/dashboard">{t("nav.dashboard")}</Link> / {t("config.breadcrumb")}
-          </div>
-          <h1 style={{ marginTop: 2 }}>{t("config.title")}</h1>
+      <div>
+        <div className="crumb">
+          <Link to="/dashboard">{t("nav.dashboard")}</Link> / {t("config.breadcrumb")}
         </div>
-        <Link className="btn" to="/dashboard">{t("config.back")}</Link>
+        <h1 style={{ marginTop: 2 }}>{t("config.title")}</h1>
       </div>
 
-      <section className="card" id="language" aria-labelledby="h-lang">
-        <h2 id="h-lang" style={{ fontSize: 16 }}>{t("config.section.language")}</h2>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 14px" }}>
-          {t("config.language.caption")}
-        </p>
+      <section className="card set" id="language" aria-labelledby="h-lang">
+        <h2 id="h-lang" className="l" style={{ fontSize: 16 }}>{t("config.section.language")}</h2>
         <div className="seg" role="group" aria-label={t("config.language.label")}>
           {(["en", "es"] as const).map((loc) => (
             <button
@@ -138,16 +132,7 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
   return (
     <>
       <section className="card" id="engine" aria-labelledby="h-engine">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <h2 id="h-engine" style={{ fontSize: 16 }}>{t("config.section.engine")}</h2>
-          <SaveBar
-            dirty={dirty}
-            state={saveState}
-            error={saveError}
-            onSave={onSave}
-          />
-        </div>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.engine.subtitle")}</p>
+        <h2 id="h-engine" style={{ fontSize: 16, marginBottom: 6 }}>{t("config.section.engine")}</h2>
 
         <ToggleRow
           label={t("config.engine.sastTitle")}
@@ -162,21 +147,13 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
           onChange={(v) => patch("scan_sca_enabled", v)}
         />
         <ToggleRow
-          label={t("config.engine.pushTitle")}
-          desc={t("config.engine.pushDesc")}
-          checked={draft.scan_on_push}
-          onChange={(v) => patch("scan_on_push", v)}
-        />
-        <ToggleRow
           label={t("config.engine.prTitle")}
-          desc={t("config.engine.prDesc")}
           checked={draft.scan_on_pr}
           onChange={(v) => patch("scan_on_pr", v)}
         />
 
         <div style={{ borderTop: "1px solid var(--border)", marginTop: 14, paddingTop: 14 }}>
-          <b>{t("config.engine.excludedTitle")}</b>
-          <p className="mu" style={{ fontSize: 13, margin: "2px 0 10px" }}>{t("config.engine.excludedDesc")}</p>
+          <b style={{ display: "block", marginBottom: 10 }}>{t("config.engine.excludedTitle")}</b>
           <ExcludedPathsEditor
             paths={draft.exclusion_paths}
             onChange={(paths) => patch("exclusion_paths", paths)}
@@ -185,8 +162,7 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
       </section>
 
       <section className="card" id="policy" aria-labelledby="h-policy">
-        <h2 id="h-policy" style={{ fontSize: 16 }}>{t("config.section.policy")}</h2>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 14px" }}>{t("config.policy.subtitle")}</p>
+        <h2 id="h-policy" style={{ fontSize: 16, marginBottom: 6 }}>{t("config.section.policy")}</h2>
 
         <div className="set">
           <div className="l">
@@ -208,17 +184,21 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
           </div>
         </div>
       </section>
+
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <SaveBar dirty={dirty} state={saveState} error={saveError} onSave={onSave} />
+      </div>
     </>
   );
 }
 
 function ToggleRow({ label, desc, checked, onChange }:
-  { label: string; desc: string; checked: boolean; onChange: (v: boolean) => void }) {
+  { label: string; desc?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="set">
       <div className="l">
         <b>{label}</b>
-        <span>{desc}</span>
+        {desc && <span>{desc}</span>}
       </div>
       <button
         type="button"
@@ -325,31 +305,20 @@ function SystemSections() {
   return (
     <>
       <section className="card" id="llm" aria-labelledby="h-llm">
-        <h2 id="h-llm" style={{ fontSize: 16 }}>{t("config.section.llm")}</h2>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.llm.readOnly")}</p>
+        <h2 id="h-llm" style={{ fontSize: 16, marginBottom: 6 }}>{t("config.section.llm")}</h2>
         <ReadonlyRow label={t("config.llm.endpointTitle")} value={data.llm_endpoint} />
         <ReadonlyRow label={t("config.llm.modelTitle")} value={data.llm_model} />
         <ReadonlyRow label={t("config.llm.temperatureTitle")} value={data.llm_temperature.toString()} />
         <ReadonlyRow label={t("config.llm.ctxTitle")} value={`${data.llm_num_ctx} tokens`} />
         <ReadonlyRow label={t("config.llm.seedTitle")} value={data.llm_seed.toString()} />
-      </section>
-
-      <section className="card" id="rfval02" aria-labelledby="h-rfval02">
-        <h2 id="h-rfval02" style={{ fontSize: 16 }}>RF-VAL-02</h2>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.policy.autoPublishDesc")}</p>
         <ReadonlyRow label={t("config.policy.autoPublishTitle")} value={data.auto_publish_threshold.toFixed(2)} />
       </section>
 
       <section className="card" id="integrations" aria-labelledby="h-int">
-        <h2 id="h-int" style={{ fontSize: 16 }}>{t("config.section.integrations")}</h2>
-        <p className="mu" style={{ fontSize: 13, margin: "4px 0 10px" }}>{t("config.integrations.subtitle")}</p>
+        <h2 id="h-int" style={{ fontSize: 16, marginBottom: 6 }}>{t("config.section.integrations")}</h2>
         <div className="set">
           <div className="l">
             <b>{t("config.integrations.gitlab")}</b>
-            <span>{data.gitlab_url
-              ? t("config.integrations.gitlabConnectedTo", { host })
-              : t("config.integrations.gitlabNotConnected")}
-            </span>
           </div>
           <span className={`tag ${data.gitlab_url ? "t-ok" : ""}`}>
             {data.gitlab_url ? t("config.integrations.gitlabConnectedTo", { host })

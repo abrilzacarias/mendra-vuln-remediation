@@ -33,6 +33,7 @@ export const findingsApi = {
     owasp_category?: string;
     patch_state?: string;
     search?: string;
+    false_positives?: boolean;
     page?: number;
     page_size?: number;
     repository_id?: string;
@@ -45,6 +46,10 @@ export const findingsApi = {
     return api.get<FindingListResponse>(`/api/v1/findings${suffix ? `?${suffix}` : ""}`);
   },
   get: (id: string) => api.get<FindingDetail>(`/api/v1/findings/${id}`),
+  markFalsePositive: (id: string, reason?: string) =>
+    api.post<{ status: string }>(`/api/v1/findings/${id}/false-positive`, reason ? { reason } : {}),
+  unmarkFalsePositive: (id: string) =>
+    api.delete<{ status: string }>(`/api/v1/findings/${id}/false-positive`),
 };
 
 export const patchesApi = {
@@ -59,13 +64,24 @@ export const patchesApi = {
       `/api/v1/patches/${id}/discard`,
       reason ? { reason } : {}
     ),
+  merge: (id: string, removeDraft = false) =>
+    api.post<{ status: string; mr_iid: number }>(
+      `/api/v1/patches/${id}/merge`,
+      { remove_draft: removeDraft }
+    ),
+  ready: (id: string) =>
+    api.post<{ status: string; mr_iid: number }>(`/api/v1/patches/${id}/ready`, {}),
 };
 
 export const pullRequestsApi = {
-  list: (state: "opened" | "merged" | "closed" | "all" = "opened") =>
-    api.get<PullRequestSummary[]>(`/api/v1/pull-requests?state=${state}`),
-  get: (mrIid: number) =>
-    api.get<PullRequestDetail>(`/api/v1/pull-requests/${mrIid}`),
+  list: (state: "opened" | "merged" | "closed" | "all" = "opened", repositoryId?: string) =>
+    api.get<PullRequestSummary[]>(
+      `/api/v1/pull-requests?state=${state}${repositoryId ? `&repository_id=${repositoryId}` : ""}`
+    ),
+  get: (mrIid: number, repositoryId?: string) =>
+    api.get<PullRequestDetail>(
+      `/api/v1/pull-requests/${mrIid}${repositoryId ? `?repository_id=${repositoryId}` : ""}`
+    ),
 };
 
 export const metricsApi = {

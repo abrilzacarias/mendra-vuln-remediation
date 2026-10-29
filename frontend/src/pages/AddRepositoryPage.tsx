@@ -47,21 +47,11 @@ export function AddRepositoryPage() {
 
   return (
     <>
-      <div className="top">
-        <div>
-          <div className="crumb">
-            <Link to="/dashboard">{t("nav.dashboard")}</Link> / {t("repos.breadcrumb")}
-          </div>
-          <h1 style={{ marginTop: 2 }}>{t("repos.addTitle")}</h1>
-          <div className="mu" style={{ fontSize: 13, marginTop: 2 }}>
-            {t("repos.addSubtitle")}
-          </div>
+      <div>
+        <div className="crumb">
+          <Link to="/dashboard">{t("nav.dashboard")}</Link> / {t("repos.breadcrumb")}
         </div>
-        <div style={{ display: "flex", gap: 10 }}>
-          <button type="button" className="btn sm" onClick={refetch}>
-            {t("common.retry")}
-          </button>
-        </div>
+        <h1 style={{ marginTop: 2 }}>{t("repos.addTitle")}</h1>
       </div>
 
       <label className="search" style={{ maxWidth: 460 }}>

@@ -39,7 +39,7 @@ a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
-h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
 p  { margin: 0; }
 
@@ -112,7 +112,9 @@ p  { margin: 0; }
 }
 
 /* primitives ----------------------------------------------------- */
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+/* Rule ids, CWE names and file paths have no break points; without `anywhere`
+   they set the card's min-content width and push the whole page sideways. */
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; min-width: 0; overflow-wrap: anywhere; }
 .card.flat { padding: 0; }
 
 .btn {
@@ -233,7 +235,7 @@ p  { margin: 0; }
   border-radius: 8px;
   background: var(--panel-2);
   font-size: 13px;
-  min-width: 280px;
+  min-width: min(280px, 100%);
 }
 .fld input { width: 100%; background: transparent; border: 0; outline: 0; }
 
@@ -329,10 +331,12 @@ p  { margin: 0; }
 
 /* side-by-side diff */
 .diff { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 1.75; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
-.dh { display: grid; grid-template-columns: 1fr 1fr; min-width: 900px; font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; }
+.dh { display: grid; grid-template-columns: 1fr 1fr; min-width: 640px; font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; }
 .dh > div { padding: 9px 14px; display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
 .dh > div + div { border-left: 1px solid var(--border); }
-.dr { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); white-space: pre; min-width: 900px; }
+/* Each half is a fixed share of the row, so long lines must wrap inside it;
+   with `pre` they spill over into the other half. */
+.dr { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 640px; }
 .dr .n { text-align: right; padding-right: 12px; color: #566173; user-select: none; }
 .dr .n.b { border-left: 1px solid var(--border); }
 .dr .rm { background: rgba(255, 92, 122, 0.13); }
@@ -419,9 +423,9 @@ a.row:hover { background: #151a23; }
 .opt label { flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
 
 /* definition list (kv) ------------------------------------------- */
-.kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 13px; }
+.kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; font-size: 13px; }
 .kv dt { color: var(--muted); }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 /* flow nodes (dataflow) ------------------------------------------ */
 .fl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -564,3 +568,49 @@ a.frow:hover { background: #151a23; }
 .crumb { font-size: 13px; color: var(--muted); }
 .crumb a { color: inherit; }
 .crumb a:hover { color: var(--text); }
+
+/* narrow screens --------------------------------------------------- */
+@media (max-width: 760px) {
+  .side {
+    flex-basis: 100%;
+    max-width: none;
+    border-right: 0;
+    border-bottom: 1px solid #1e2530;
+    padding: 14px 16px;
+    gap: 12px;
+  }
+  .nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+  .sf { margin-top: 0; }
+  .main { padding: 16px 16px 40px; }
+  .card { padding: 14px; }
+  .kv { grid-template-columns: 1fr; gap: 2px; }
+  .kv dd { margin-bottom: 8px; }
+}
+
+/* confirmation modal ------------------------------------------------ */
+.modal {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.modal::backdrop { background: rgba(5, 8, 12, 0.65); backdrop-filter: blur(2px); }
+.modal form { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.modal h2 { font-size: 16px; }
+.modal p { color: var(--muted); font-size: 13px; line-height: 1.6; white-space: pre-line; }
+.modal-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.modal-field textarea {
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+.modal-field textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }

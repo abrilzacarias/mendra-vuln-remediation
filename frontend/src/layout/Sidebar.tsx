@@ -36,8 +36,6 @@ export function Sidebar() {
       </NavLink>
 
       <RepoSwitcher />
-      {/* `data` is kept as a lightweight consumer check so the dashboard call warms the cache */}
-      {data && null}
 
       <nav className="nav" aria-label="Principal">
         <NavLink to="/dashboard" className={({ isActive }) => (isActive ? "on" : "")} end>
@@ -50,6 +48,9 @@ export function Sidebar() {
         <NavLink to="/hallazgos/sca" className={({ isActive }) => (isActive ? "on" : "")}>
           <span>{t("nav.sca")}</span>
           <Count value={data?.sca_count} />
+        </NavLink>
+        <NavLink to="/hallazgos/falsos-positivos" className={({ isActive }) => (isActive ? "on" : "")}>
+          <span>{t("nav.falsePositives")}</span>
         </NavLink>
         <NavLink to="/pull-requests" className={({ isActive }) => (isActive ? "on" : "")}>
           <span>{t("nav.pullRequests")}</span>
@@ -64,26 +65,8 @@ export function Sidebar() {
       </nav>
 
       <div className="sf">
-        <div>
-          <span className="dot" />
-          {t("nav.runnerOnline")}
-        </div>
-        <div>
-          <span className="dot" />
-          {t("nav.llmLatency", { ms: 412 })}
-        </div>
-        <div className="mono" style={{ fontSize: 11 }}>
-          v0.9.2 · self-hosted
-        </div>
         {user && (
-          <div style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            marginTop: 4,
-            paddingTop: 10,
-            borderTop: "1px solid #1E2530",
-          }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {user.avatar_url ? (
               <img
                 src={user.avatar_url}

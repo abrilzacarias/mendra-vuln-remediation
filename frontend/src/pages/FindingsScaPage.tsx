@@ -4,6 +4,7 @@ import { findingsApi } from "../api/endpoints";
 import type { FindingListItem, FindingListResponse } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { patchStateLabel, patchStateTag } from "../patchState";
 
 const SEV_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
 
@@ -44,7 +45,6 @@ export function FindingsScaPage() {
             <Link to="/dashboard">{t("nav.dashboard")}</Link> / {t("breadcrumb.sca")}
           </div>
           <h1 style={{ marginTop: 2 }}>{t("findings.sca.title")}</h1>
-          <div className="mu" style={{ fontSize: 13, marginTop: 2 }}>{t("findings.sca.subtitle")}</div>
         </div>
       </div>
 
@@ -112,8 +112,7 @@ export function FindingsScaPage() {
 
       {status === "ok" && data && data.items.length === 0 && (
         <section className="card">
-          <h2 style={{ marginBottom: 8 }}>{t("findings.sca.noFindings")}</h2>
-          <p className="mu" style={{ fontSize: 13 }}>{t("findings.sca.noFindingsHint")}</p>
+          <h2>{t("findings.sca.noFindings")}</h2>
         </section>
       )}
 
@@ -217,7 +216,7 @@ function PackageRow({ group }: { group: PackageGroup }) {
                 <span className="mono">{f.rule_id}</span>
                 <span style={{ fontSize: 12.5 }}>{f.message}</span>
                 <span>
-                  <span className={patchStateClass(f.patch.state)}>{patchStateLabel(f.patch, t)}</span>
+                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate })}</span>
                 </span>
                 <span className="mu">{rel(f.created_at)}</span>
               </Link>
@@ -259,7 +258,7 @@ function FlatView({ items }: { items: FindingListItem[] }) {
                   </span>
                 </span>
                 <span>
-                  <span className={patchStateClass(f.patch.state)}>{patchStateLabel(f.patch, t)}</span>
+                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate })}</span>
                 </span>
                 <span className="mu">{rel(f.created_at)}</span>
               </Link>
@@ -295,19 +294,3 @@ function packageGroups(items: FindingListItem[]): PackageGroup[] {
   return [...map.values()].sort((a, b) => (SEV_RANK[b.worstSeverityKey] ?? 0) - (SEV_RANK[a.worstSeverityKey] ?? 0));
 }
 
-function patchStateClass(state: string): string {
-  switch (state) {
-    case "validated": return "tag t-ac";
-    case "published": return "tag";
-    case "proposed":  return "tag t-warn";
-    default:          return "tag t-no";
-  }
-}
-
-function patchStateLabel(patch: FindingListItem["patch"], t: ReturnType<typeof useI18n>["t"]): string {
-  if (patch.state === "published" && patch.mr_iid) return `PR #${patch.mr_iid}`;
-  if (patch.state === "validated") return `● ${t("patchState.validated")}`;
-  if (patch.state === "needs_review") return `? ${t("patchState.needsReview")}`;
-  if (patch.state === "proposed") return `◌ ${t("patchState.proposed")}`;
-  return t("patchState.none");
-}

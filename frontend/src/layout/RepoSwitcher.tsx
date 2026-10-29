@@ -50,7 +50,6 @@ export function RepoSwitcher() {
         }}
       >
         <span style={{ fontWeight: 500, fontSize: 13 }}>+ {t("repos.addFirst")}</span>
-        <span className="mu" style={{ fontSize: 11 }}>{t("repos.addFirstHint")}</span>
       </Link>
     );
   }
@@ -78,11 +77,6 @@ export function RepoSwitcher() {
             {selected?.name ?? t("repos.pickOne")}
           </span>
           <span style={{ color: "var(--muted)", fontSize: 10, marginLeft: 6 }}>▾</span>
-        </span>
-        <span className="mu" style={{ fontSize: 11 }}>
-          {selected?.provider ?? "—"} · {connected.length === 1
-            ? t("repos.oneConnected")
-            : t("repos.manyConnected", { n: connected.length })}
         </span>
       </button>
 
@@ -124,16 +118,9 @@ export function RepoSwitcher() {
                   color: "inherit",
                   cursor: "pointer",
                   font: "inherit",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
                 }}
               >
                 <span className="mono" style={{ fontSize: 12.5 }}>{r.name}</span>
-                <span className="mu" style={{ fontSize: 11 }}>
-                  {r.provider}
-                  {r.added_by_username ? ` · @${r.added_by_username}` : ""}
-                </span>
               </button>
             );
           })}

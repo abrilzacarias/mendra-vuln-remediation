@@ -97,10 +97,7 @@ function BrandPane() {
     >
       <header style={{ display: "flex", alignItems: "center", gap: 12 }}>
         {ShieldLogo}
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: "-0.01em" }}>Mendra</div>
-          <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>self-hosted · v0.9</div>
-        </div>
+        <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: "-0.01em" }}>Mendra</div>
       </header>
 
       <div style={{
@@ -111,20 +108,15 @@ function BrandPane() {
         gap: 40,
         maxWidth: 520,
       }}>
-        <div>
-          <h1 style={{
-            fontSize: "clamp(28px, 3.4vw, 40px)",
-            fontWeight: 600,
-            lineHeight: 1.15,
-            letterSpacing: "-0.02em",
-            margin: 0,
-          }}>
-            {t("login.brandTagline")}
-          </h1>
-          <p className="mu" style={{ fontSize: 15, lineHeight: 1.55, marginTop: 14, maxWidth: 440 }}>
-            {t("login.brandSubtitle")}
-          </p>
-        </div>
+        <h1 style={{
+          fontSize: "clamp(28px, 3.4vw, 40px)",
+          fontWeight: 600,
+          lineHeight: 1.15,
+          letterSpacing: "-0.02em",
+          margin: 0,
+        }}>
+          {t("login.brandTagline")}
+        </h1>
 
         <ul style={{
           listStyle: "none",
@@ -132,23 +124,11 @@ function BrandPane() {
           padding: 0,
           display: "flex",
           flexDirection: "column",
-          gap: 18,
+          gap: 14,
         }}>
-          <Feature
-            icon={Icon.self}
-            title={t("login.featureSelfHostedTitle")}
-            body={t("login.featureSelfHostedBody")}
-          />
-          <Feature
-            icon={Icon.cpu}
-            title={t("login.featureLlmTitle")}
-            body={t("login.featureLlmBody")}
-          />
-          <Feature
-            icon={Icon.pr}
-            title={t("login.featurePrTitle")}
-            body={t("login.featurePrBody")}
-          />
+          <Feature icon={Icon.self} title={t("login.featureSelfHostedTitle")} />
+          <Feature icon={Icon.cpu} title={t("login.featureLlmTitle")} />
+          <Feature icon={Icon.pr} title={t("login.featurePrTitle")} />
         </ul>
       </div>
 
@@ -165,9 +145,9 @@ function BrandPane() {
   );
 }
 
-function Feature({ icon, title, body }: { icon: React.ReactNode; title: string; body: string }) {
+function Feature({ icon, title }: { icon: React.ReactNode; title: string }) {
   return (
-    <li style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+    <li style={{ display: "flex", gap: 14, alignItems: "center" }}>
       <span
         style={{
           flex: "none",
@@ -184,10 +164,7 @@ function Feature({ icon, title, body }: { icon: React.ReactNode; title: string; 
       >
         {icon}
       </span>
-      <div>
-        <div style={{ fontWeight: 600, fontSize: 14 }}>{title}</div>
-        <div className="mu" style={{ fontSize: 13, marginTop: 2, lineHeight: 1.5 }}>{body}</div>
-      </div>
+      <div style={{ fontWeight: 600, fontSize: 14 }}>{title}</div>
     </li>
   );
 }
@@ -216,14 +193,9 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
         flexDirection: "column",
         gap: 24,
       }}>
-        <div>
-          <h2 style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.01em", margin: 0 }}>
-            {t("login.title")}
-          </h2>
-          <p className="mu" style={{ fontSize: 14, marginTop: 10, lineHeight: 1.55 }}>
-            {t("login.subtitle")}
-          </p>
-        </div>
+        <h2 style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.01em", margin: 0 }}>
+          {t("login.title")}
+        </h2>
 
         <button
           type="button"
@@ -235,24 +207,7 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
           {GitLabTanuki}
           {t("login.signInWithGitLab")}
         </button>
-
-        <p className="mu" style={{ fontSize: 12, lineHeight: 1.6, textAlign: "left" }}>
-          {t("login.privacyHint")}
-        </p>
       </div>
-
-      <footer
-        className="mu mono"
-        style={{
-          position: "absolute",
-          bottom: 20,
-          right: 24,
-          fontSize: 11,
-          opacity: 0.6,
-        }}
-      >
-        {t("login.footer", { year: new Date().getFullYear() })}
-      </footer>
     </section>
   );
 }

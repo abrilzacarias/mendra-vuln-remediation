@@ -31,10 +31,7 @@ export function DashboardPage() {
       <>
         <div className="top"><div><h1>{t("dashboard.title")}</h1></div></div>
         <section className="card" style={{ borderColor: "var(--accent)", background: "#12112B" }}>
-          <h2 style={{ marginBottom: 8 }}>{t("repos.addFirst")}</h2>
-          <p className="mu" style={{ fontSize: 13, marginBottom: 14 }}>
-            {t("repos.addSubtitle")}
-          </p>
+          <h2 style={{ marginBottom: 14 }}>{t("repos.addFirst")}</h2>
           <a className="btn pri" href="/repositories/add">
             {t("repos.connect")} →
           </a>
@@ -80,7 +77,6 @@ function DashboardView({ data }: { data: DashboardSummary }) {
           <h1>{t("dashboard.title")}</h1>
           <LastScanLine last={data.last_scan} />
         </div>
-        <Link className="btn" to="/metricas">{t("dashboard.viewMetrics")}</Link>
       </div>
 
       <section aria-label={t("dashboard.title")} className="grid"
@@ -96,15 +92,15 @@ function DashboardView({ data }: { data: DashboardSummary }) {
             {t("dashboard.sevSectionTotal", { total: num(data.open_findings_total) })}
           </h2>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Link className="btn sm" to="/hallazgos/sca">{t("dashboard.viewSca")}</Link>
-            <Link className="btn sm" to="/hallazgos/sast">{t("dashboard.viewSast")}</Link>
+            <Link className="btn sm" to="/hallazgos/sca">{t("dashboard.viewSca", { n: data.sca_count })}</Link>
+            <Link className="btn sm" to="/hallazgos/sast">{t("dashboard.viewSast", { n: data.sast_count })}</Link>
           </div>
         </div>
         <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
-          <SevTile cls="crit" labelKey="severity.critical" value={sev.critical} hintKey="dashboard.slaCrit" to="/hallazgos/sca" color="var(--crit)" />
-          <SevTile cls="high" labelKey="severity.high"     value={sev.high}     hintKey="dashboard.slaHigh" to="/hallazgos/sca" color="var(--high)" />
-          <SevTile cls="med"  labelKey="severity.medium"   value={sev.medium}   hintKey="dashboard.slaMed"  to="/hallazgos/sca" color="var(--med)" />
-          <SevTile cls="low"  labelKey="severity.low"      value={sev.low}      hintKey="dashboard.slaLow"  to="/hallazgos/sca" color="var(--low)" />
+          <SevTile cls="crit" labelKey="severity.critical" value={sev.critical} to="/hallazgos/sca" color="var(--crit)" />
+          <SevTile cls="high" labelKey="severity.high"     value={sev.high}     to="/hallazgos/sca" color="var(--high)" />
+          <SevTile cls="med"  labelKey="severity.medium"   value={sev.medium}    to="/hallazgos/sca" color="var(--med)" />
+          <SevTile cls="low"  labelKey="severity.low"      value={sev.low}       to="/hallazgos/sca" color="var(--low)" />
         </div>
         <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", marginTop: 16, gap: 2 }}
           role="img" aria-label={t("dashboard.sevSectionTotal", { total: data.open_findings_total })}>
@@ -112,9 +108,6 @@ function DashboardView({ data }: { data: DashboardSummary }) {
           <i style={{ width: `${(sev.high / total) * 100}%`, background: "#FFA94D" }} />
           <i style={{ width: `${(sev.medium / total) * 100}%`, background: "#F2D24B" }} />
           <i style={{ width: `${(sev.low / total) * 100}%`, background: "#6AB0FF" }} />
-        </div>
-        <div className="mu" style={{ fontSize: 12, marginTop: 8 }}>
-          {t("dashboard.sastSca", { sast: data.sast_count, sca: data.sca_count })}
         </div>
       </section>
 
@@ -202,15 +195,14 @@ function ResolvedCard({ resolved, medianSeconds }: { resolved: number; medianSec
   );
 }
 
-function SevTile({ cls, labelKey, value, hintKey, to, color }: {
-  cls: string; labelKey: string; value: number; hintKey: string; to: string; color: string;
+function SevTile({ cls, labelKey, value, to, color }: {
+  cls: string; labelKey: string; value: number; to: string; color: string;
 }) {
   const { t } = useI18n();
   return (
     <Link className={`sevtile ${cls}`} to={to}>
       <span className="lab" style={{ color }}>{t(labelKey)}</span>
       <b>{value}</b>
-      <span className="mu" style={{ fontSize: 12 }}>{t(hintKey)}</span>
     </Link>
   );
 }
@@ -232,20 +224,11 @@ function TrendCard({ points }: { points: TrendPoint[] }) {
   const step = points.length > 1 ? (xEnd - xStart) / (points.length - 1) : 0;
   const scaleY = (v: number) => max === min ? (yTop + yBottom) / 2 : yBottom - ((v - min) / (max - min)) * (yBottom - yTop);
   const coords = points.map((p, i) => `${xStart + i * step},${scaleY(p.open_findings)}`);
-  const first = points[0].open_findings;
   const last = points[points.length - 1].open_findings;
-  const delta = last - first;
-  const pct = first ? Math.round((delta / first) * 100) : 0;
-  const subtitle = delta === 0
-    ? t("dashboard.trendFlat", { n: last })
-    : delta < 0
-      ? t("dashboard.trendDown", { from: first, to: last, pct })
-      : t("dashboard.trendUp", { from: first, to: last, pct: Math.abs(pct) });
 
   return (
     <section className="card" style={{ flex: "1 1 420px", minWidth: 0 }} aria-label={t("dashboard.trend30d")}>
-      <h2>{t("dashboard.trend30d")}</h2>
-      <div className="mu" style={{ fontSize: 12, margin: "2px 0 8px" }}>{subtitle}</div>
+      <h2 style={{ marginBottom: 8 }}>{t("dashboard.trend30d")}</h2>
       <svg viewBox="0 0 540 170" width="100%" role="img">
         <g stroke="#1E2530" strokeWidth="1">
           <line x1={xStart} y1={yTop} x2={xEnd} y2={yTop} />
@@ -269,7 +252,7 @@ function TrendCard({ points }: { points: TrendPoint[] }) {
 }
 
 function OpenPrsCard({ prs }: { prs: OpenPrSummary[] }) {
-  const { t, rel } = useI18n();
+  const { t } = useI18n();
   return (
     <section className="card" style={{ flex: "1 1 420px", minWidth: 0 }} aria-label={t("dashboard.openPrsCard")}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
@@ -287,12 +270,9 @@ function OpenPrsCard({ prs }: { prs: OpenPrSummary[] }) {
             style={{ gridTemplateColumns: "56px 1fr auto", textDecoration: "none" }}
           >
             <span className="mono mu">{pr.mr_iid ? `#${pr.mr_iid}` : "—"}</span>
-            <span>
-              <span className="mono" style={{ fontSize: 12.5 }}>{pr.title}</span>
-              <br />
-              <span className="mu" style={{ fontSize: 12 }}>
-                {pr.cwe ?? ""}{pr.cwe ? " · " : ""}{rel(pr.detected_label.startsWith("hace") ? null : null) || pr.detected_label}
-              </span>
+            <span style={{ minWidth: 0 }}>
+              <span style={{ fontSize: 13 }}>{pr.title}</span>
+              {pr.cwe && <span className="mono mu" style={{ fontSize: 12 }}> · {pr.cwe}</span>}
             </span>
             <span className={`tag ${checkTagClass(pr.check_state)}`}>{t(`pullRequests.${checkKey(pr.check_state)}`)}</span>
           </Link>
@@ -306,26 +286,21 @@ function PipelineActivityCard({ runs }: { runs: ScanRunSummary[] }) {
   const { t, plural } = useI18n();
   return (
     <section className="card" aria-label={t("dashboard.pipelineActivity")}>
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 6 }}>
-        <h2>{t("dashboard.pipelineActivity")}</h2>
-        <span className="mu" style={{ fontSize: 12 }}><span className="dot" />{t("dashboard.jobsQueued")}</span>
-      </div>
+      <h2 style={{ marginBottom: 6 }}>{t("dashboard.pipelineActivity")}</h2>
       {runs.length === 0 ? (
         <div className="mu" style={{ fontSize: 13, padding: "16px 0" }}>{t("dashboard.noRuns")}</div>
       ) : (
         <div className="scroll">
-          <div style={{ minWidth: 640 }}>
-            <div className="row lab" style={{ padding: "6px 0", gridTemplateColumns: "70px 1fr 80px 230px 80px" }}>
-              <span>{t("dashboard.pipelineHeaderExecution")}</span>
-              <span>{t("dashboard.pipelineHeaderEvent")}</span>
+          <div style={{ minWidth: 520 }}>
+            <div className="row lab" style={{ padding: "6px 0", gridTemplateColumns: "90px 1fr 200px 80px" }}>
+              <span>{t("dashboard.pipelineHeaderCommit")}</span>
               <span>{t("dashboard.pipelineHeaderBranch")}</span>
               <span>{t("dashboard.pipelineHeaderResult")}</span>
               <span style={{ textAlign: "right" }}>{t("dashboard.pipelineHeaderDuration")}</span>
             </div>
             {runs.map((r) => (
-              <div key={r.id} className="row" style={{ gridTemplateColumns: "70px 1fr 80px 230px 80px" }}>
-                <span className="mono">#{r.id.slice(0, 7)}</span>
-                <span>push <span className="mono mu">{r.commit_sha.slice(0, 7)}</span></span>
+              <div key={r.id} className="row" style={{ gridTemplateColumns: "90px 1fr 200px 80px" }}>
+                <span className="mono">{r.commit_sha.slice(0, 7)}</span>
                 <span className="mono">{r.branch}</span>
                 <span><span className={`tag ${runTagClass(r)}`}>{runTagLabel(r, t, plural)}</span></span>
                 <span className="mono mu" style={{ textAlign: "right" }}>{r.duration_label}</span>

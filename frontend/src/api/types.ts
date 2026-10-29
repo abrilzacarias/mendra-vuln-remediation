@@ -54,9 +54,10 @@ export type DashboardSummary = {
 };
 
 export type FindingPatchSummary = {
-  state: "none" | "proposed" | "validated" | "needs_review" | "published" | "rejected" | "discarded";
+  state: "none" | "proposed" | "validated" | "needs_review" | "published" | "merged" | "closed" | "rejected" | "discarded";
   mr_iid: number | null;
-  label: string;
+  draft: boolean;
+  duplicate: boolean;
 };
 
 export type FindingListItem = {
@@ -114,6 +115,8 @@ export type PatchDetail = {
   gate02_diff_in_scope: boolean | null;
   gate02_out_of_scope_paths: unknown[] | null;
   published_mr_iid: number | null;
+  mr_draft: boolean;
+  duplicate_of_finding_id: string | null;
   published_at: string | null;
   created_at: string;
 };
@@ -121,6 +124,8 @@ export type PatchDetail = {
 export type FindingDetail = FindingListItem & {
   repository_id: string;
   scan_run_id: string;
+  branch: string | null;
+  false_positive: boolean;
   cwe_name: string | null;
   code_snippet: string | null;
   code_snippet_start: number;
@@ -265,6 +270,9 @@ export type PullRequestDetail = {
   created_at: string;
   published_at: string | null;
   branch_hint: string | null;
+  draft: boolean;
+  target_branch: string | null;
+  web_url: string | null;
   severity_breakdown: SeverityCounts;
   fixes: PullRequestFixItem[];
 };
