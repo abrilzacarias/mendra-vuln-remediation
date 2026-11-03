@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     # are reproducible on re-run; the eval harness can override per-config.
     llm_seed: int = 42
 
+    # Telemetry only: run the analyzed repo's full pytest suite on every patch
+    # (and once unpatched per scan, as baseline) and log the result; decide()
+    # never sees it. Off by default because it executes the analyzed
+    # repository's own code inside the worker, which the production gates
+    # otherwise never do.
+    telemetry_test_suite: bool = False
+    test_suite_timeout_seconds: int = 300
+
     log_level: str = "INFO"
 
     # Dashboard dev + self-hosted deployment origins allowed by CORS

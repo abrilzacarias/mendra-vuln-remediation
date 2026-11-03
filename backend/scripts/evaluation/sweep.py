@@ -115,7 +115,9 @@ def run_sweep(
             done += 1
             print(f"[{done}/{total}] {config_name} × {case_id} …", flush=True)
             try:
-                result = run_case(case_id, overrides)
+                # Seed/temperature repetitions are separate configs, so
+                # sweep + config name tells repeated runs of a case apart.
+                result = run_case(case_id, overrides, run_id=f"{out_dir.name}:{config_name}")
             except Exception as exc:
                 # Never let one bad combo crash the whole sweep
                 result = CaseResult(

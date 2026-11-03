@@ -51,6 +51,11 @@ class Configuration(Base, TimestampMixin):
     # pulled on the Ollama host at inference time; invalid values fall back
     # to the global default with a warning.
     model_override: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # RF-LLM-01 second context source (app/remediation/project_context.py).
+    # Off by default so existing repos keep the eval-v1 prompt; the budget
+    # caps the whole block in Qwen tokens.
+    project_context: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    project_context_budget: Mapped[int] = mapped_column(Integer, default=1024, nullable=False)
     exclusion_paths: Mapped[list] = mapped_column(JSON, default=list)
     excluded_rules: Mapped[list] = mapped_column(JSON, default=list)
     # Engine and trigger toggles surfaced in the Settings UI. Default True so

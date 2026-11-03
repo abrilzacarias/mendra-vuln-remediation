@@ -21,7 +21,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -274,3 +276,53 @@ def _run_pytest_for_file(repo_root: Path, file_path: str) -> tuple[bool | None, 
         return False, (result.stdout + "\n" + result.stderr).strip()[:800]
     except Exception as exc:
         return None, f"pytest invocation failed: {exc}"
+
+
+# ── full project suite (telemetry only) ─────────────────────────────────────
+
+
+_PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)")
+_PYTEST_STATUS = {0: "passed", 1: "failed", 5: "no_tests"}
+
+
+def run_project_tests(
+    repo_root: str | Path,
+    finding: Finding | None = None,
+    fixed_code: str | None = None,
+    unit_start_line: int = 0,
+    unit_end_line: int = 0,
+    timeout_seconds: int = 300,
+) -> dict:
+    """Run the whole pytest suite of the repo, patched when `fixed_code` is
+    given, unpatched (baseline) otherwise. Telemetry only: the result is
+    logged and never reaches RF-VAL-02, so it lives apart from validate_patch."""
+    if finding is not None and (finding.language or "").lower() not in ("python", "py"):
+        return {"status": "unsupported", "language": finding.language}
+
+    with tempfile.TemporaryDirectory(prefix="mendra_suite_") as scratch:
+        tree = Path(scratch) / "repo"
+        shutil.copytree(repo_root, tree, ignore=shutil.ignore_patterns(".git"))
+        if finding is not None and fixed_code is not None:
+            target = tree / finding.file_path
+            original = target.read_text(encoding="utf-8", errors="replace")
+            target.write_text(apply_patch(original, fixed_code, unit_start_line, unit_end_line),
+                              encoding="utf-8")
+        started = time.perf_counter()
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider"],
+                cwd=tree, capture_output=True, text=True, timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            return {"status": "timeout", "duration_s": round(time.perf_counter() - started, 3)}
+
+    tail = result.stdout.strip().splitlines()[-1:] or [""]
+    counts = {kind.rstrip("s") if kind.startswith("error") else kind: int(n)
+              for n, kind in _PYTEST_COUNT.findall(tail[0])}
+    return {
+        "status": _PYTEST_STATUS.get(result.returncode, "error"),
+        "exit_code": result.returncode,
+        "counts": counts,
+        "duration_s": round(time.perf_counter() - started, 3),
+        "summary": tail[0][:300],
+    }

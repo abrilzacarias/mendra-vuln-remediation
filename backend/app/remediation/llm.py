@@ -8,8 +8,10 @@ response is treated as can_fix=false (never a published patch).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 import structlog
@@ -18,6 +20,8 @@ from app.core.config import settings
 from app.models.finding import Finding
 from app.remediation.rag import get_rag_context
 from app.remediation.redact import REDACTION_MARKER
+from app.remediation.tokens import chat_prompt_tokens, count_tokens
+from app.remediation.vram import VramSampler
 
 log = structlog.get_logger()
 
@@ -45,6 +49,9 @@ class Patch:
     # the model (TIMEOUT / ERROR / CONTEXT_OVERFLOW / MALFORMED). Production
     # treats all of them as abstentions; Chapter VI must not count them as one.
     failure: str | None = None
+    # Per-invocation measurements (prompt tokens per block, window usage,
+    # VRAM peak, run_id). Logging only: nothing in the decision path reads it.
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def abstention(cls, reason: str, cwe: str = "", failure: str | None = None) -> "Patch":
@@ -85,6 +92,8 @@ def propose_patch(
     output_language: str = "english",
     model: str | None = None,
     options_override: dict | None = None,
+    project_context: str = "",
+    run_id: str | None = None,
 ) -> Patch:
     """Ask the LLM for a patch. Guarantees a valid Patch object; malformed
     responses become can_fix=false (RF-LLM-01: never let a parse failure become
@@ -92,29 +101,76 @@ def propose_patch(
 
     `options_override` is used by the ablation harness (scripts/evaluation) to
     sweep temperature / top_p / num_ctx without touching the production path.
+    `project_context` is the block from project_context.py; empty leaves the
+    prompt byte-identical to the one without the feature.
     """
     system_prompt = _load_system_prompt()
-    user_prompt = _render_user_prompt(finding, target_unit, few_shot_examples, output_language)
-
+    user_prompt = _render_user_prompt(
+        finding, target_unit, few_shot_examples, output_language, project_context
+    )
+    model_name = model or settings.llm_model
+    num_ctx = int((options_override or {}).get("num_ctx") or settings.llm_num_ctx)
+    telemetry: dict[str, Any] = {"run_id": run_id, "model": model_name, "num_ctx": num_ctx}
     try:
-        result = _call_ollama(
-            system_prompt,
-            user_prompt,
-            model=model or settings.llm_model,
-            options_override=options_override,
+        telemetry.update(_measure(system_prompt, user_prompt, finding, target_unit,
+                                  few_shot_examples, project_context, num_ctx))
+    except Exception as exc:
+        # Telemetry must never change the outcome of an invocation.
+        log.warning("llm.measure_failed", error=str(exc))
+        telemetry["measure_error"] = str(exc)[:300]
+
+    # RF-LLM-01: a prompt that cannot fit is discarded before the call, not
+    # sent and caught afterwards. Same threshold as the post-call guard, so
+    # the decision is unchanged — only the wasted inference is gone. If the
+    # local count failed, the post-call guard still applies.
+    needed = telemetry.get("prompt_tokens")
+    if needed is not None and needed >= int(num_ctx * _OVERFLOW_THRESHOLD):
+        log.warning("llm.prompt_exceeds_window", prompt_tokens=needed, num_ctx=num_ctx)
+        patch = Patch.abstention(
+            f"Prompt exceeds context window ({needed}/{num_ctx} tokens, "
+            f"≥ {_OVERFLOW_THRESHOLD:.0%} threshold); not sent",
+            cwe=finding.cwe_id or "", failure=CONTEXT_OVERFLOW,
         )
+        patch.telemetry = {**telemetry, **_outcome_fields(patch), "tokens_needed": needed,
+                           "llm_called": False}
+        return patch
+
+    started = time.perf_counter()
+    vram = VramSampler()
+    try:
+        with vram:
+            result = _call_ollama(
+                system_prompt,
+                user_prompt,
+                model=model_name,
+                options_override=options_override,
+            )
     except Exception as exc:
         log.error("llm.call_failed", error=str(exc))
-        return Patch.abstention(
+        patch = Patch.abstention(
             f"LLM call failed: {exc}", cwe=finding.cwe_id or "",
             failure=TIMEOUT if isinstance(exc, httpx.TimeoutException) else ERROR,
         )
+        patch.telemetry = {**telemetry, "duration_s": round(time.perf_counter() - started, 3),
+                           **vram.as_dict(), **_outcome_fields(patch)}
+        return patch
+    telemetry.update(
+        duration_s=round(time.perf_counter() - started, 3),
+        prompt_eval_count=result.prompt_eval_count,
+        eval_count=result.eval_count,
+        done_reason=result.done_reason,
+        **vram.as_dict(),
+    )
 
     # RF-LLM-01 context-overflow guards. Ollama truncates silently when the
     # prompt doesn't fit num_ctx — the model would produce a plausible-looking
     # JSON built on partially-mutilated instructions. Abstain instead.
     overflow_abstention = _detect_overflow(result, options_override, finding.cwe_id or "")
     if overflow_abstention is not None:
+        # prompt_eval_count is capped at num_ctx once Ollama truncates; the
+        # local count is what the prompt actually needed.
+        overflow_abstention.telemetry = {**telemetry, **_outcome_fields(overflow_abstention),
+                                         "tokens_needed": telemetry.get("prompt_tokens")}
         return overflow_abstention
 
     patch = _parse_response(
@@ -122,6 +178,7 @@ def propose_patch(
         prompt_was_redacted=REDACTION_MARKER in target_unit,
     )
     patch.prompt_tokens = result.prompt_eval_count
+    patch.telemetry = {**telemetry, **_outcome_fields(patch)}
     log.info(
         "llm.response",
         can_fix=patch.can_fix,
@@ -171,6 +228,64 @@ def _detect_overflow(
     return None
 
 
+def measure_prompt(
+    finding: Finding,
+    target_unit: str,
+    few_shot_examples: str = "",
+    output_language: str = "english",
+    project_context: str = "",
+    num_ctx: int | None = None,
+) -> dict[str, Any]:
+    """Token accounting of the prompt `propose_patch` would send, without
+    sending it. The worker uses it on pre-LLM discards to record how many
+    tokens the finding would have needed."""
+    system_prompt = _load_system_prompt()
+    user_prompt = _render_user_prompt(
+        finding, target_unit, few_shot_examples, output_language, project_context
+    )
+    return _measure(system_prompt, user_prompt, finding, target_unit, few_shot_examples,
+                    project_context, num_ctx or settings.llm_num_ctx)
+
+
+def _measure(
+    system_prompt: str,
+    user_prompt: str,
+    finding: Finding,
+    target_unit: str,
+    few_shot_examples: str,
+    project_context: str,
+    num_ctx: int,
+) -> dict[str, Any]:
+    blocks = {
+        "system": count_tokens(system_prompt),
+        "few_shot": count_tokens(few_shot_examples),
+        "target_unit": count_tokens(target_unit),
+        "security_context": count_tokens(get_rag_context(finding.cwe_id)),
+        "project_context": count_tokens(project_context),
+    }
+    total = chat_prompt_tokens(system_prompt, user_prompt)
+    # Finding metadata, section headers and ChatML markers: whatever the
+    # named blocks do not account for.
+    blocks["template"] = total - sum(blocks.values())
+    return {
+        "num_ctx": num_ctx,
+        "prompt_tokens": total,
+        "prompt_blocks": blocks,
+        "window_ratio": round(total / num_ctx, 4) if num_ctx else None,
+    }
+
+
+def _outcome_fields(patch: Patch) -> dict[str, Any]:
+    pipeline_failure = patch.failure in (TIMEOUT, ERROR, CONTEXT_OVERFLOW, MALFORMED)
+    return {
+        "can_fix": patch.can_fix,
+        "failure": patch.failure,
+        # The model declared nothing when the pipeline forced the abstention.
+        "confidence": None if pipeline_failure else patch.confidence,
+        "discard_cause": "exceeds_window" if patch.failure == CONTEXT_OVERFLOW else None,
+    }
+
+
 # ── prompt loading and rendering ─────────────────────────────────────────────
 
 
@@ -179,10 +294,19 @@ def _load_system_prompt() -> str:
 
 
 def _render_user_prompt(
-    finding: Finding, target_unit: str, few_shot_examples: str, output_language: str
+    finding: Finding,
+    target_unit: str,
+    few_shot_examples: str,
+    output_language: str,
+    project_context: str = "",
 ) -> str:
     template = (_PROMPTS_DIR / "user_template.txt").read_text(encoding="utf-8")
-    rag_context = get_rag_context(finding.cwe_id)
+    rag_context = get_rag_context(finding.cwe_id) or "(no authoritative context available for this CWE)"
+    # The project block rides in the {rag_context} slot instead of a new
+    # template placeholder: eval/run_eval.py freezes a hash of prompts/, and
+    # with the feature off the prompt must stay byte-identical to eval-v1's.
+    if project_context:
+        rag_context += "\n\n" + project_context
     return template.format(
         engine=finding.engine.value,
         rule_id=finding.rule_id,
@@ -195,13 +319,29 @@ def _render_user_prompt(
         end_line=finding.end_line,
         language=finding.language or "",
         fenced_target_unit=f"```{finding.language or ''}\n{target_unit}\n```",
-        rag_context=rag_context or "(no authoritative context available for this CWE)",
+        rag_context=rag_context,
         few_shot_examples=few_shot_examples or "(no worked examples available)",
         output_language=output_language,
     )
 
 
 # ── Ollama HTTP ──────────────────────────────────────────────────────────────
+
+
+def inference_options(options_override: dict | None = None) -> dict:
+    """Sampling options sent with every /api/chat call. Public so the eval
+    manifest records exactly what the model ran with."""
+    options = {
+        "temperature": 0,
+        "top_p": 0.1,
+        "num_ctx": settings.llm_num_ctx,
+        # Fixed seed for reproducibility (bug D fix). The eval harness can
+        # override to measure sampling variance across seeds.
+        "seed": settings.llm_seed,
+    }
+    if options_override:
+        options.update(options_override)
+    return options
 
 
 def _call_ollama(
@@ -217,16 +357,7 @@ def _call_ollama(
     done_reason, which are what the overflow guards in propose_patch inspect.
     """
     url = f"{settings.ollama_url.rstrip('/')}/api/chat"
-    options = {
-        "temperature": 0,
-        "top_p": 0.1,
-        "num_ctx": settings.llm_num_ctx,
-        # Fixed seed for reproducibility (bug D fix). The eval harness can
-        # override to measure sampling variance across seeds.
-        "seed": settings.llm_seed,
-    }
-    if options_override:
-        options.update(options_override)
+    options = inference_options(options_override)
     payload = {
         "model": model,
         "stream": False,

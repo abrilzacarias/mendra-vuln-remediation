@@ -34,6 +34,8 @@ class ConfigurationResponse(BaseModel):
     severity_threshold: str
     exclusion_paths: list[str]
     excluded_rules: list[str]
+    project_context: bool
+    project_context_budget: int
 
 
 class ConfigurationUpdate(BaseModel):
@@ -44,6 +46,10 @@ class ConfigurationUpdate(BaseModel):
     severity_threshold: str | None = Field(default=None, pattern="^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$")
     exclusion_paths: list[str] | None = None
     excluded_rules: list[str] | None = None
+    project_context: bool | None = None
+    # Upper bound keeps the block well inside the 8192 window next to the
+    # system prompt, few-shot and target unit.
+    project_context_budget: int | None = Field(default=None, ge=0, le=4096)
 
 
 class SystemRuntimeResponse(BaseModel):
@@ -80,6 +86,8 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
         severity_threshold=c.severity_threshold,
         exclusion_paths=list(c.exclusion_paths or []),
         excluded_rules=list(c.excluded_rules or []),
+        project_context=c.project_context,
+        project_context_budget=c.project_context_budget,
     )
 
 

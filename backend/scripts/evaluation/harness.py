@@ -73,6 +73,8 @@ class CaseResult:
     # can correlate context-window usage with outcome. None for abstentions
     # that short-circuited before an LLM call completed.
     prompt_tokens: int | None = None
+    # llm.Patch.telemetry: tokens per prompt block, window ratio, VRAM peak, run_id.
+    telemetry: dict = field(default_factory=dict)
     error: str | None = None
     elapsed_seconds: float = 0.0
     stages: dict = field(default_factory=dict)  # per-stage timings
@@ -190,7 +192,7 @@ def _run_pytest(work_dir: Path, case: dict) -> tuple[bool, str]:
 # ── main orchestration ──────────────────────────────────────────────────────
 
 
-def run_case(case_id: str, config: dict | None = None) -> CaseResult:
+def run_case(case_id: str, config: dict | None = None, run_id: str | None = None) -> CaseResult:
     config = config or {}
     case = load_case(case_id)
     result = CaseResult(case_id=case_id, config=dict(config))
@@ -250,6 +252,7 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
                 few_shot_examples=_few_shot_block(config.get("few_shot", 0)),
                 output_language=config.get("output_language", "english"),
                 model=config.get("model"),
+                run_id=run_id,
                 options_override={
                     k: v for k, v in {
                         "temperature": config.get("temperature"),
@@ -269,6 +272,7 @@ def run_case(case_id: str, config: dict | None = None) -> CaseResult:
         result.patch_proposed = patch.can_fix
         result.patch_confidence = patch.confidence
         result.prompt_tokens = patch.prompt_tokens
+        result.telemetry = {**patch.telemetry, "unit_kind": unit.kind}
         if not patch.can_fix:
             # Honest abstention — pipeline worked but model declined
             result.elapsed_seconds = time.time() - t0

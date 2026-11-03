@@ -21,13 +21,14 @@ from app.models.finding import Finding, FindingEngine, FindingState
 from app.models.patch import Patch, PatchState
 from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
-from app.remediation.context import ContextTooLarge, apply_patch, extract_target_unit
+from app.remediation.context import ContextTooLarge, TargetUnit, apply_patch, extract_target_unit
 from app.remediation.decision import WEAK_TESTS, Decision, decide
 from app.remediation.gate import filter_findings
-from app.remediation.llm import propose_patch
+from app.remediation.llm import measure_prompt, propose_patch
+from app.remediation.project_context import ProjectContext, build_project_context
 from app.remediation.regression import check_regression
 from app.remediation.sca_bumper import propose_sca_bump
-from app.remediation.validator import validate_patch
+from app.remediation.validator import run_project_tests, validate_patch
 from app.worker.celery_app import celery_app
 
 log = structlog.get_logger()
@@ -236,7 +237,9 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                  list(config.excluded_rules or []),
                  config.output_language,
                  config.few_shot_count,
-                 config.model_override)
+                 config.model_override,
+                 config.project_context,
+                 config.project_context_budget)
 
         active_fingerprints = _load_active_fingerprints(session, repository_id)
         false_positive_fingerprints = {
@@ -257,6 +260,9 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     # bigger model) without affecting other tenants.
     few_shot_n = (config.few_shot_count if config and config.few_shot_count is not None else 1)
     llm_model_for_repo = (config.model_override if config and config.model_override else None)
+    project_context_budget = (
+        config.project_context_budget if config and config.project_context else None
+    )
 
     kept = filter_findings(findings, config)
     log.info("remediation.gate", total=len(findings), kept=len(kept),
@@ -295,30 +301,45 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
             source = "sca_bumper"
             original_unit = _slice_original_unit(repo_path, finding.file_path, unit_start, unit_end)
         else:
+            from app.remediation.few_shot import few_shot_block
+            from app.remediation.redact import redact_secrets_for_llm
             try:
                 unit = extract_target_unit(finding, repo_path)
-            except (FileNotFoundError, ContextTooLarge) as exc:
-                _save_discarded(finding.id, f"context: {exc}")
+            except ContextTooLarge as exc:
+                _save_discarded(finding.id, f"context: {exc}", telemetry=_pre_llm_telemetry(
+                    finding, exc.unit, repo_path, scan_run_id, few_shot_block(few_shot_n),
+                    output_language, project_context_budget,
+                ))
+                counts["discarded"] += 1
+                continue
+            except FileNotFoundError as exc:
+                _save_discarded(finding.id, f"context: {exc}", telemetry={
+                    "run_id": scan_run_id, "discard_cause": "unit_not_extractable",
+                })
                 counts["discarded"] += 1
                 continue
             except Exception as exc:
                 log.error("context.unexpected_error", finding_id=finding.id, error=str(exc))
-                _save_discarded(finding.id, f"context error: {exc}")
+                _save_discarded(finding.id, f"context error: {exc}", telemetry={
+                    "run_id": scan_run_id, "discard_cause": "unit_not_extractable",
+                })
                 counts["discarded"] += 1
                 continue
             # Scrub exposed secret literals from what the LLM sees. Gitleaks
             # findings carry a real credential in the file; we persist it
             # masked, but the LLM would otherwise get it in cleartext inside
             # the target unit. Invariant 6 + minimising blast radius.
-            from app.remediation.few_shot import few_shot_block
-            from app.remediation.redact import redact_secrets_for_llm
             prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+            project_ctx = _project_context(finding, repo_path, unit, project_context_budget)
             patch_dto = propose_patch(
                 finding, prompt_unit,
                 few_shot_examples=few_shot_block(few_shot_n),
                 output_language=output_language,
                 model=llm_model_for_repo,
+                project_context=project_ctx.text,
+                run_id=scan_run_id,
             )
+            patch_dto.telemetry.update(unit_kind=unit.kind, project_context=project_ctx.report)
             unit_start = unit.start_line
             unit_end = unit.end_line
             source = "llm"
@@ -372,7 +393,60 @@ def _save_patch(
             "cwe": patch_dto.cwe,
             "source": source,
         })
+        if getattr(patch_dto, "telemetry", None):
+            log_event(session, "patch", p.id, "llm_invocation", {
+                "finding_id": finding_id, **patch_dto.telemetry,
+            })
         session.commit()
+
+
+def _project_context(
+    finding: Finding, repo_path: str, unit: TargetUnit, budget: int | None
+) -> ProjectContext:
+    """RF-LLM-01 project block, or an empty one when the repo has it off.
+    A failure here degrades to no block: the finding still goes to the LLM."""
+    if budget is None:
+        return ProjectContext("", {"enabled": False})
+    try:
+        ctx = build_project_context(finding, repo_path, unit, budget)
+    except Exception as exc:
+        log.warning("project_context.failed", finding_id=finding.id, error=str(exc))
+        return ProjectContext("", {"enabled": True, "error": str(exc)[:300]})
+    ctx.report["enabled"] = True
+    return ctx
+
+
+def _pre_llm_telemetry(
+    finding: Finding,
+    unit: TargetUnit | None,
+    repo_path: str,
+    run_id: str,
+    few_shot_examples: str,
+    output_language: str,
+    project_context_budget: int | None,
+) -> dict[str, Any]:
+    """What the prompt of a finding discarded before the LLM would have
+    cost. Telemetry only; any failure leaves just the cause."""
+    from app.remediation.redact import redact_secrets_for_llm
+
+    telemetry: dict[str, Any] = {"run_id": run_id, "discard_cause": "exceeds_window"}
+    if unit is None:
+        return telemetry
+    try:
+        project_ctx = _project_context(finding, repo_path, unit, project_context_budget)
+        measured = measure_prompt(
+            finding, redact_secrets_for_llm(unit.text, unit.start_line, finding),
+            few_shot_examples, output_language, project_ctx.text,
+        )
+    except Exception as exc:
+        log.warning("telemetry.pre_llm_measure_failed", finding_id=finding.id, error=str(exc))
+        return telemetry
+    return {
+        **telemetry, **measured,
+        "tokens_needed": measured["prompt_tokens"],
+        "unit_kind": unit.kind,
+        "unit_lines": unit.end_line - unit.start_line + 1,
+    }
 
 
 def _slice_original_unit(repo_path: str, file_path: str, start_line: int, end_line: int) -> str | None:
@@ -394,7 +468,7 @@ def _slice_original_unit(repo_path: str, file_path: str, start_line: int, end_li
         return None
 
 
-def _save_discarded(finding_id: str, reason: str) -> None:
+def _save_discarded(finding_id: str, reason: str, telemetry: dict[str, Any] | None = None) -> None:
     with get_session() as session:
         p = Patch(
             finding_id=finding_id,
@@ -407,7 +481,7 @@ def _save_discarded(finding_id: str, reason: str) -> None:
         session.add(p)
         session.flush()
         log_event(session, "patch", p.id, "patch_discarded", {
-            "finding_id": finding_id, "reason": reason,
+            "finding_id": finding_id, "reason": reason, **(telemetry or {}),
         })
         session.commit()
 
@@ -546,6 +620,13 @@ def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
                                     p.unit_start_line, p.unit_end_line))
         session.expunge_all()
 
+    if pending and settings.telemetry_test_suite:
+        baseline = _log_test_suite(scan_run_id, "scan_run", scan_run_id, "test_suite_baseline",
+                                   lambda: run_project_tests(
+                                       repo_path, timeout_seconds=settings.test_suite_timeout_seconds))
+    else:
+        baseline = None
+
     for patch_id, finding_id, fixed_code, confidence, unit_start, unit_end in pending:
         with get_session() as session:
             finding = session.get(Finding, finding_id)
@@ -565,12 +646,35 @@ def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
 
         _apply_decision(patch_id, validation, regression, decision)
 
+        # Logged after decide() on purpose: the suite result is telemetry and
+        # must not be able to influence RF-VAL-02.
+        if settings.telemetry_test_suite:
+            _log_test_suite(scan_run_id, "patch", patch_id, "test_suite_result",
+                            lambda: run_project_tests(
+                                repo_path, finding, fixed_code, unit_start, unit_end,
+                                timeout_seconds=settings.test_suite_timeout_seconds),
+                            baseline_status=(baseline or {}).get("status"))
+
         if decision.decision == Decision.discard:
             counts["discarded"] += 1
         else:
             counts[decision.decision.value] += 1
 
     return counts
+
+
+def _log_test_suite(
+    run_id: str, entity_type: str, entity_id: str, event_type: str, run, **extra: Any
+) -> dict[str, Any]:
+    try:
+        result = run()
+    except Exception as exc:
+        log.warning("telemetry.test_suite_failed", entity_id=entity_id, error=str(exc))
+        result = {"status": "error", "error": str(exc)[:300]}
+    with get_session() as session:
+        log_event(session, entity_type, entity_id, event_type, {"run_id": run_id, **result, **extra})
+        session.commit()
+    return result
 
 
 def _apply_decision(patch_id: str, validation, regression, decision_result) -> None:

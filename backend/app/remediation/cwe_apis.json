@@ -1,0 +1,85 @@
+{
+  "CWE-89": {
+    "category": "database queries",
+    "calls": ["execute", "executemany"],
+    "safe_when": {"min_args": 2, "arg0_static": true},
+    "fix_keywords": ["sql.?injection", "sqli([^a-z]|$)", "parameteri[sz]ed? quer", "parametri[sz]ed? quer"]
+  },
+  "CWE-78": {
+    "category": "running external commands",
+    "calls": ["subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output", "subprocess.Popen"],
+    "safe_when": {"forbid_true_kwargs": ["shell"], "arg0_static": true},
+    "fix_keywords": ["command.?injection", "shell.?injection", "shell=true", "os\\.system"]
+  },
+  "CWE-94": {
+    "category": "evaluating data",
+    "calls": ["ast.literal_eval", "json.loads"],
+    "fix_keywords": ["code.?injection", "remove eval", "literal_eval", "arbitrary code"]
+  },
+  "CWE-79": {
+    "category": "rendering user-controlled output",
+    "calls": ["html.escape", "markupsafe.escape", "flask.escape", "flask.render_template", "django.utils.html.escape", "django.utils.html.format_html"],
+    "fix_keywords": ["xss", "cross.?site.?scripting", "escape output", "html.?escap"]
+  },
+  "CWE-22": {
+    "category": "building filesystem paths",
+    "calls": ["os.path.realpath", "os.path.abspath", "os.path.commonpath", "is_relative_to", "werkzeug.utils.safe_join", "werkzeug.utils.secure_filename", "werkzeug.security.safe_join", "flask.send_from_directory", "flask.safe_join"],
+    "fix_keywords": ["path.?traversal", "directory.?traversal", "zip.?slip", "\\.\\./"]
+  },
+  "CWE-798": {
+    "category": "reading credentials and configuration",
+    "calls": ["os.environ.get", "os.getenv"],
+    "history_excluded": "the removed lines of a hardcoded-secret fix contain the secret itself"
+  },
+  "CWE-502": {
+    "category": "deserializing data",
+    "calls": ["json.loads", "json.load", "yaml.safe_load"],
+    "fix_keywords": ["deserializ", "unpickl", "pickle", "yaml\\.load", "safe_load"]
+  },
+  "CWE-327": {
+    "category": "hashing and cryptography",
+    "calls": ["hashlib.sha256", "hashlib.sha512", "hashlib.pbkdf2_hmac", "hashlib.scrypt", "bcrypt.hashpw", "secrets.token_bytes", "secrets.token_hex", "hmac.compare_digest"],
+    "fix_keywords": ["weak (hash|crypto|cipher)", "md5", "sha-?1([^0-9]|$)", "insecure (hash|crypto)"]
+  },
+  "CWE-918": {
+    "category": "validating outbound URLs",
+    "calls": ["urllib.parse.urlparse", "ipaddress.ip_address", "ipaddress.ip_network"],
+    "fix_keywords": ["ssrf", "server.?side request forgery"]
+  },
+  "CWE-287": {
+    "category": "authenticating requests",
+    "calls": ["hmac.compare_digest", "werkzeug.security.check_password_hash", "jwt.decode"],
+    "safe_when": {"require_kwargs": ["algorithms"]},
+    "fix_keywords": ["authentication bypass", "auth bypass", "improper authentication", "jwt"]
+  },
+  "CWE-862": {
+    "category": "authorization checks",
+    "calls": ["permission_required", "has_permission", "check_permission"],
+    "fix_keywords": ["missing authori[sz]ation", "authori[sz]ation check", "access control", "privilege"]
+  },
+  "CWE-200": {
+    "category": "exposing data in responses",
+    "calls": [],
+    "fix_keywords": ["information (disclosure|exposure|leak)", "sensitive (data|information)"]
+  },
+  "CWE-532": {
+    "category": "logging",
+    "calls": [],
+    "fix_keywords": ["sensitive .*log", "log.* (password|token|secret)", "redact"]
+  },
+  "CWE-20": {
+    "category": "input validation",
+    "calls": [],
+    "fix_keywords": ["input validation", "validate input", "improper validation"]
+  },
+  "CWE-611": {
+    "category": "parsing XML",
+    "calls": ["defusedxml.ElementTree.parse", "defusedxml.ElementTree.fromstring", "defusedxml.minidom.parseString", "defusedxml.minidom.parse"],
+    "fix_keywords": ["xxe", "xml external entit", "defusedxml"]
+  },
+  "CWE-352": {
+    "category": "CSRF protection",
+    "calls": ["flask_wtf.csrf.CSRFProtect", "flask_wtf.CSRFProtect", "django.views.decorators.csrf.csrf_protect"],
+    "fix_keywords": ["csrf", "cross.?site request forgery"]
+  }
+}
