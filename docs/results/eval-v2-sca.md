@@ -8,7 +8,7 @@ Las tablas completas se regeneran desde los registros crudos con este comando:
 cd backend && python -m eval.tables --run-id eval-v2-sca
 ```
 
-El comando las escribe en `backend/eval/out/runs/eval-v2-sca/tables/` (`tables.md`, CSV y `tables.json`). El detalle de implementación de cada etapa está en `docs/implementation-log.md`, en las secciones "eval-v2 — E0" a "E5".
+El comando las escribe en `backend/eval/out/runs/eval-v2-sca/tables/` (`tables.md`, CSV y `tables.json`). El detalle de implementación de cada etapa está en `docs/implementation-log.md`, en la sección "Evaluación SCA (`eval-v2-sca`)", etapas E0 a E5.
 
 ---
 
@@ -36,10 +36,12 @@ El manifiesto de la corrida (`out/runs/eval-v2-sca/manifest.json`) congela la co
 | Inferencia | temperatura 0, top_p 0.1, `num_ctx` 8192, semilla 42, `format: json` |
 | Remediación | `few_shot_n` 1, umbral de publicación 0.85, confianza mínima 0.5, severidad mínima MEDIUM, `project_context` apagado (D13: misma configuración que eval-v1) |
 | Trivy | 0.71.2, base de avisos actualizada el 2026-10-29 |
-| Semgrep | 1.99.0, copia fija de `p/default` (1073 reglas, sha256 `37217b6e…`) |
+| Semgrep | 1.99.0 (no lo usa SCA) |
 | Imagen | `mendra-eval:eval-v2`: Python 3.8, 3.9, 3.10 y 3.11 y uv 0.11.32 vienen en la imagen |
 | Hardware | RTX 3060 12 GB, Ryzen 7 5700G (16 hilos), 28 GB RAM, Windows 11, Docker 29.8.2 |
 | Código evaluado | rama `eval-v2`. Cada tanda registra el commit de Mendra y el hash del harness (tanda de evaluación: commit `2e83ccb`) |
+
+El código evaluado (`backend/app/`) de la rama actual es idéntico, archivo por archivo, al de esa corrida, así que los resultados valen para él. Después de la corrida, el harness se redujo a la vía SCA y los helpers de ejecución de tests pasaron a `backend/eval/oracle.py`, sin cambiar su comportamiento. La única diferencia en las tablas regeneradas es que la adecuación funcional aparece como una sola variable (§5).
 
 Antes de la corrida se corrigieron dos bugs de producción que eval-v1 había medido tal como estaban (decisión de la autora):
 
@@ -77,7 +79,7 @@ El censo pasa los 54 avisos por tres etapas, en orden. Cada caso se detiene en l
 | **Oráculo** | Trivy reporta el aviso en la versión vulnerable y deja de reportarlo en `fixed_version`. |
 | **Suite** | La suite del proyecto pasa **antes** del bump: código de salida 0, o 5 si no hay tests (D4). Un bump que rompe la suite no se descarta acá: queda en el corpus como un desenlace medible. |
 
-Antes de juzgar la suite se hace una calibración (D3, el `auto_skip` de Vul4Py): los tests que fallan en la referencia (antes del bump) se excluyen como ruido del entorno, y cada id excluido queda registrado.
+Antes de juzgar la suite se hace una calibración (D3): los tests que fallan en la referencia (antes del bump) se excluyen como ruido del entorno, y cada id excluido queda registrado. Un test que el bump rompe sigue a la vista, porque la referencia nunca tiene el bump.
 
 pytest se ejecuta con `--tb=native`. En la versión 7.4, que es la que corresponde a algunas fechas de corte, el renderizador de tracebacks se caía con un INTERNALERROR (caso grpcio). Ante eso se repitió el censo completo; los otros 53 veredictos no cambiaron. La primera corrida quedó en `out/runs/superseded/eval-v2-sca-r1`.
 
@@ -155,8 +157,7 @@ Las variables se calculan **por corrida** (r1–r3) y nunca se agrupan las repet
 | Desenlaces 1–5 | casos |
 | Abstención total (1+2), descarte previo (1), abstención explícita (2) | casos |
 | Validez sintáctica | parches propuestos y verificables |
-| Adecuación funcional primaria | casos que se pueden corregir en una unidad. En SCA son todos, porque todo arreglo es una línea del manifiesto, así que la primaria coincide con la global. |
-| Adecuación funcional global | casos |
+| Adecuación funcional | casos (todo arreglo SCA es una línea del manifiesto, así que todos se pueden corregir en una unidad) |
 | Destino (publicar / borrador / descartar) | parches propuestos |
 | Precisión de publicación | parches publicados |
 | Publicados que con la suite habrían ido a otro destino | parches publicados con resultado de suite |
