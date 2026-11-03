@@ -299,3 +299,25 @@ def test_gate02_rule_cleared_for_secret_only_in_history(gitleaks_repo_with_fixed
         "GATE-02 must only inspect the patched working tree. The secret still "
         "present in commit history is not a reason to discard the patch."
     )
+
+
+# ── GATE-02 for SCA: only the patched manifest counts ───────────────────────
+
+
+def test_trivy_cleared_ignores_the_same_advisory_in_another_manifest(tmp_path, monkeypatch):
+    from app.engines import trivy as trivy_engine
+    from app.models.finding import Finding, FindingEngine, FindingSeverity
+    from app.remediation import regression
+
+    finding = Finding(
+        engine=FindingEngine.trivy, rule_id="CVE-2023-43804", severity=FindingSeverity.high,
+        message="urllib3", file_path="requirements.txt", start_line=3, end_line=3,
+        raw_output={"PkgName": "urllib3"},
+    )
+    hits = [{"VulnerabilityID": "CVE-2023-43804", "PkgName": "urllib3", "_target": "poetry.lock"}]
+    monkeypatch.setattr(trivy_engine, "run_trivy", lambda tree: {})
+    monkeypatch.setattr(trivy_engine, "iter_vulnerabilities", lambda results: hits)
+    assert regression._trivy_cleared(finding, tmp_path) is True
+
+    hits.append({"VulnerabilityID": "CVE-2023-43804", "PkgName": "urllib3", "_target": "requirements.txt"})
+    assert regression._trivy_cleared(finding, tmp_path) is False

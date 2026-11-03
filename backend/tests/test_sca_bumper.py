@@ -194,3 +194,31 @@ def test_apply_patch_handles_non_python_source():
     patched = apply_patch(original, fixed_unit, start_line=2, end_line=3)
     # No relocation attempted; naive splice behavior
     assert "import html\nreplacement\n" in patched
+
+
+# ── dependency line lookup: whole names, not substrings ─────────────────────
+
+
+def test_find_dep_line_skips_packages_sharing_a_prefix(tmp_path):
+    from app.remediation.sca_bumper import _find_dep_line
+
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("setuptools-rust==1.11.1\n# setuptools pinned below\nsetuptools==78.1.0\n")
+    assert _find_dep_line(manifest, "setuptools", 0) == "setuptools==78.1.0"
+
+
+def test_find_dep_line_normalizes_pep503_names(tmp_path):
+    from app.remediation.sca_bumper import _find_dep_line
+
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("requests-oauthlib==1.3.1\nZope.Interface==5.0\nrequests[socks]==2.31.0\n")
+    assert _find_dep_line(manifest, "zope-interface", 0) == "Zope.Interface==5.0"
+    assert _find_dep_line(manifest, "requests", 0) == "requests[socks]==2.31.0"
+
+
+def test_find_dep_line_ignores_a_wrong_hint(tmp_path):
+    from app.remediation.sca_bumper import _find_dep_line
+
+    manifest = tmp_path / "requirements.txt"
+    manifest.write_text("setuptools-rust==1.11.1\nsetuptools==78.1.0\n")
+    assert _find_dep_line(manifest, "setuptools", 1) == "setuptools==78.1.0"

@@ -182,9 +182,18 @@ def _semgrep_cleared(finding: Finding, patched_tree: Path) -> bool:
 
 
 def _trivy_cleared(finding: Finding, patched_tree: Path) -> bool:
+    # Only the patched manifest counts: Trivy reports one hit per manifest, so
+    # the same advisory in an untouched poetry.lock would otherwise veto every
+    # bump of requirements.txt.
+    manifest = finding.file_path.replace("\\", "/")
+    pkg = (finding.raw_output or {}).get("PkgName", "")
     results = trivy_engine.run_trivy(patched_tree)
     for v in trivy_engine.iter_vulnerabilities(results):
-        if v.get("VulnerabilityID") == finding.rule_id:
+        if (
+            v.get("VulnerabilityID") == finding.rule_id
+            and v.get("_target", "").replace("\\", "/") == manifest
+            and (not pkg or v.get("PkgName", "").lower() == pkg.lower())
+        ):
             return False
     return True
 
