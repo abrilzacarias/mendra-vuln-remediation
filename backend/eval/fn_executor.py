@@ -105,9 +105,14 @@ def run_module_tests(
     function_name: str,
     testcases_src: str,
     timeout_s: int = DEFAULT_TIMEOUT_S,
+    python: str | None = None,
 ) -> dict[str, Any]:
     """Run one module's tests in a subprocess with a timeout. Returns the same
-    shape as run_cases, with {"error": ...} on timeout or a crashed runner."""
+    shape as run_cases, with {"error": ...} on timeout or a crashed runner.
+
+    `python` is the interpreter to run under: the case's venv (with its declared
+    deps) during the census and the run, the current one in the unit tests."""
+    runner = python or sys.executable
     with tempfile.TemporaryDirectory() as tmp:
         in_path = Path(tmp) / "in.json"
         out_path = Path(tmp) / "out.json"
@@ -116,7 +121,7 @@ def run_module_tests(
         }), encoding="utf-8")
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", str(Path(__file__).resolve()), "--input", str(in_path), "--output", str(out_path)],
+                [str(runner), "-I", str(Path(__file__).resolve()), "--input", str(in_path), "--output", str(out_path)],
                 capture_output=True, text=True, timeout=timeout_s,
             )
         except subprocess.TimeoutExpired:

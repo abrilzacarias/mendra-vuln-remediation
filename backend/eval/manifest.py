@@ -143,6 +143,7 @@ def collect_frozen() -> dict[str, Any]:
     from app.core.config import settings
     from app.remediation import decision, llm
 
+    from . import import_seccodeplt
     from .evaluate import FEW_SHOT_N
     from .prepare import (
         BASE_INSTALL_CMD,
@@ -163,6 +164,7 @@ def collect_frozen() -> dict[str, Any]:
     installed = _cmd(["uv", "python", "list", "--only-installed", "--output-format", "json"])
     remediation = Path(llm.__file__).parent
     sca_frame = [json.loads(line) for line in (CORPUS_DIR / "frame_sca.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    fn_frame = [line for line in (CORPUS_DIR / "fn" / "frame.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
 
     return {
         "model": {
@@ -216,6 +218,12 @@ def collect_frozen() -> dict[str, Any]:
         "corpus": {
             "frame_sca_sha256": sha256_normalized(CORPUS_DIR / "frame_sca.jsonl"),
             "sca_advisories": [c["id"] for c in sca_frame],
+            # B1/D1: the SAST frame is pinned to a SecCodePLT revision and parquet
+            # hash; frame_fn_sha256 covers the derived cases (D5 already applied).
+            "seccodeplt_revision": import_seccodeplt.PINNED_REVISION,
+            "seccodeplt_parquet_sha256": import_seccodeplt.PARQUET_SHA256,
+            "frame_fn_sha256": sha256_normalized(CORPUS_DIR / "fn" / "frame.jsonl"),
+            "fn_cases": len(fn_frame),
         },
         "hashes": {
             "prompts": sha256_normalized(remediation / "prompts"),
