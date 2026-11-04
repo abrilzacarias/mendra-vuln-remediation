@@ -56,6 +56,8 @@ El marco tiene 54 avisos de OSV y GitHub Advisory Database, todos sobre manifies
 
 Para cada aviso se registran el proyecto y su commit, el manifiesto, el paquete, la versión vulnerable, la versión corregida y el comando de la suite del proyecto.
 
+Cómo se construyó ese marco —criterios de inclusión, los dos pases de búsqueda, los riesgos conocidos y los candidatos rechazados— está en [`eval-v2-sca-corpus.md`](eval-v2-sca-corpus.md).
+
 ### 3.2 Entornos fijados por fecha (E1)
 
 Cada caso se instala con las dependencias que existían en su fecha, para que la suite del proyecto vuelva a correr como corría entonces:
