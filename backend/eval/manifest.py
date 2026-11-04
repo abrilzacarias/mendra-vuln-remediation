@@ -191,6 +191,7 @@ def collect_frozen() -> dict[str, Any]:
         },
         "engines": {
             "semgrep_version": _cmd(["semgrep", "--version"]),
+            "semgrep_ruleset": "p/owasp-top-ten (frozen: corpus/rulesets/owasp-top-ten.yaml)",
             "trivy_version": trivy.get("Version"),
             "trivy_db_updated_at": trivy.get("VulnerabilityDB", {}).get("UpdatedAt"),
             "trivy_db_downloaded_at": trivy.get("VulnerabilityDB", {}).get("DownloadedAt"),
@@ -224,6 +225,7 @@ def collect_frozen() -> dict[str, Any]:
             "tokenizer": sha256_normalized(remediation / "tokenizer"),
             "remediation_code": sha256_normalized(*sorted(remediation.glob("*.py"))),
             "engines_code": sha256_normalized(*sorted((BACKEND_DIR / "app" / "engines").glob("*.py"))),
+            "semgrep_ruleset": sha256_normalized(CORPUS_DIR / "rulesets" / "owasp-top-ten.yaml"),
         },
     }
 

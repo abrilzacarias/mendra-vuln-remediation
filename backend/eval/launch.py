@@ -23,6 +23,12 @@ from .manifest import BACKEND_DIR, collect_host, run_dir
 
 IMAGE = "mendra-eval:eval-v2"
 REPO_DIR = BACKEND_DIR.parent
+# D8: the SAST `production` condition must run the ruleset Mendra deploys by
+# default. The registry does not version its packs, so the run uses the frozen
+# copy (corpus/rulesets/owasp-top-ten.yaml, hashed in the manifest) via the
+# backend read-only mount. SCA ignores Semgrep, so setting it for every batch
+# is harmless.
+RULESET = "/app/eval/corpus/rulesets/owasp-top-ten.yaml"
 
 
 def docker_cmd(name: str, args: list[str]) -> list[str]:
@@ -30,6 +36,7 @@ def docker_cmd(name: str, args: list[str]) -> list[str]:
         "docker", "run", "--rm", "--name", name,
         "--env-file", str(REPO_DIR / ".env"),
         "-e", "LLM_MODEL=qwen2.5-coder:7b",
+        "-e", f"SEMGREP_RULES={RULESET}",
         "-e", "OLLAMA_URL=http://host.docker.internal:11434",
         "--add-host", "host.docker.internal:host-gateway",
         "-v", f"{BACKEND_DIR}:/app:ro",
