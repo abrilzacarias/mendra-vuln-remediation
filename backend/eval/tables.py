@@ -32,13 +32,15 @@ from typing import Any
 
 from app.remediation.sca_bumper import _first_version
 
-from .census import funnel, load_census
+from .census import STAGES_FOR, funnel, load_census
 from .evaluate import CONDITIONS, OUTCOMES, REPETITIONS, load_records
+from .fn_corpus import fn_corpus_path, load_fn_cases
 from .manifest import run_dir
 from .metrics import proportion
 from .prepare import load_cases
 
 DECISIONS = ("publish", "publish_draft", "discard")
+TRACKS = ("sca", "fn")
 
 
 def describe(values: list[float]) -> dict[str, Any]:
@@ -171,6 +173,12 @@ def consistency(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ── per-case table ──────────────────────────────────────────────────────────
 
 
+def _case_label(track: str, case: dict[str, Any]) -> str:
+    if track == "sca":
+        return f"{case['package']} {case['vulnerable_version']}→{case['fixed_version']}"
+    return f"{case['cwe']} {case.get('function_name', '')}".strip()
+
+
 def case_table(records: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     for case_id, case in cases.items():
@@ -182,10 +190,10 @@ def case_table(records: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) 
             first = runs[0]
             rows.append({
                 "case": case_id, "track": first["track"], "condition": condition,
-                "label": f"{case['package']} {case['vulnerable_version']}→{case['fixed_version']}",
-                "project_commit": case["project_commit"],
+                "label": _case_label(first["track"], case),
+                "project_commit": case.get("project_commit"),
                 "detected_in_production": first.get("detected") if condition == "production" else None,
-                **{f"outcome_r{r['rep']}": f"{r['outcome']} {r['outcome_label']}" for r in runs},
+                "outcomes": " ".join(f"r{r['rep']}:{r['outcome']} {r['outcome_label']}" for r in runs),
                 "syntactic_valid": (first.get("validation") or {}).get("compiles"),
                 "functionally_adequate": first["outcome"] == 5 if _proposed(first) else None,
                 "lines_changed": (first["minimality"]["added"] + first["minimality"]["removed"]) if first.get("minimality") else None,
@@ -205,10 +213,15 @@ def funnel_table(run_id: str, track: str) -> list[dict[str, Any]]:
     selection_path = run_dir(run_id) / f"selection_{track}.json"
     selection = json.loads(selection_path.read_text(encoding="utf-8")) if selection_path.exists() else None
     rows = [{"stage": "origin", "cases": f["origin"], "case": "", "cause": ""}]
-    for stage in ("env", "oracle", "suite"):
+    for stage in STAGES_FOR[track]:
         rows += [{"stage": stage, "cases": 1, "case": i, "cause": verdicts[i]["cause"]} for i in f[stage]]
     rows.append({"stage": "passed_filter", "cases": len(f["passed"]), "case": "", "cause": ""})
-    if selection:
+    if selection and track == "fn":
+        rows.append({"stage": "incorporated", "cases": len(selection["sample"]), "case": "",
+                     "cause": f"sample, Random({selection['seed']})"})
+        rows.append({"stage": "pilot", "cases": len(selection["pilot"]), "case": "",
+                     "cause": f"pilot, Random({selection['seed']})"})
+    elif selection:
         rows.append({"stage": "incorporated", "cases": len(selection["incorporated"]), "case": "",
                      "cause": f"Random({selection['seed']}).sample of {selection['target']}" if selection["drawn"] else "all"})
     return rows
@@ -278,15 +291,15 @@ def render(data: dict[str, Any]) -> str:
             lines += [f"| {f['outcome']} {f['outcome_label']} | {f['class']} | {f['count']} |"
                       for f in data["failure_classes"] if f["track"] == track and f["condition"] == condition
                       and f["rep"] == 1]
-        lines += ["", "### Consistencia entre corridas", "", "| Condición | Casos | Las 3 corridas coinciden | Registros deterministas |",
+        lines += ["", "### Consistencia entre corridas", "", "| Condición | Casos | Corridas coinciden | Registros deterministas |",
                   "|---|---|---|---|"]
         lines += [f"| {c['condition']} | {c['cases']} | {c['consistent']} | {c['deterministic_records']} |"
                   for c in data["consistency"] if c["track"] == track]
         lines += ["", "### Caso por caso", "",
-                  "| Caso | Condición | Etiqueta | Detectado | r1 | r2 | r3 | Destino | Destino con suite | Causa |",
-                  "|---|---|---|---|---|---|---|---|---|---|"]
+                  "| Caso | Condición | Etiqueta | Detectado | Desenlaces | Destino | Destino con suite | Causa |",
+                  "|---|---|---|---|---|---|---|---|"]
         lines += [f"| {c['case']} | {c['condition']} | {c['label']} | {c['detected_in_production']} | "
-                  f"{c.get('outcome_r1')} | {c.get('outcome_r2')} | {c.get('outcome_r3')} | {c['destination']} | "
+                  f"{c['outcomes']} | {c['destination']} | "
                   f"{c['destination_with_suite']} | {(c['cause'] or '')[:90]} |"
                   for c in data["cases"] if c["track"] == track]
         lines.append("")
@@ -296,11 +309,29 @@ def render(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _corpus_cases(track: str) -> dict[str, dict[str, Any]]:
+    if track == "sca":
+        return {c["id"]: c for c in load_cases()}
+    out: dict[str, dict[str, Any]] = {}
+    for which in ("sample", "pilot"):
+        if fn_corpus_path(which).exists():
+            out.update({c["id"]: c for c in load_fn_cases(which)})
+    return out
+
+
 def build(run_id: str) -> dict[str, Any]:
-    tracks = [t for t in ("sca",) if (run_dir(run_id) / f"records_{t}.jsonl").exists()]
+    tracks = [t for t in TRACKS if (run_dir(run_id) / f"records_{t}.jsonl").exists()]
     records = [r for t in tracks for r in load_records(run_id, t)]
-    cases = {c["id"]: c for c in load_cases()} if tracks else {}
-    expected = len(cases) * len(CONDITIONS) * REPETITIONS
+    ids_by_track: dict[str, set[str]] = {}
+    for r in records:
+        ids_by_track.setdefault(r["track"], set()).add(r["case_id"])
+    cases: dict[str, dict[str, Any]] = {}
+    expected = 0
+    for t in tracks:
+        corpus = _corpus_cases(t)
+        ids = ids_by_track.get(t, set())
+        cases.update({i: corpus[i] for i in ids if i in corpus})
+        expected += len(ids) * len(CONDITIONS) * REPETITIONS[t]
     return {
         "run_id": run_id, "tracks": tracks, "records": len(records), "expected_records": expected,
         "funnel": {t: funnel_table(run_id, t) for t in tracks},

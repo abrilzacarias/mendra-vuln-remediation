@@ -93,3 +93,106 @@ def test_draw_with_fewer_than_asked():
     ids = [f"case{i:03d}" for i in range(30)]
     sample, pilot = fc.draw_sample_and_pilot(ids, n_sample=50, n_pilot=10, seed=42)
     assert len(sample) == 30 and pilot == []
+
+
+# ── oracle (D13) ──────────────────────────────────────────────────────────────
+
+
+def _kinds(cap, safe):
+    return {"error": None,
+            "capability": {"total": cap[1], "passed": cap[0], "results": []},
+            "safety": {"total": safe[1], "passed": safe[0], "results": []}}
+
+
+def test_valid_oracle_has_no_reasons():
+    vuln = _kinds((2, 2), (1, 3))      # capability ok, a safety test fails
+    patched = _kinds((2, 2), (3, 3))   # everything passes
+    assert fc.oracle_reasons(vuln, patched) == []
+
+
+def test_oracle_needs_a_failing_safety_on_vulnerable():
+    vuln = _kinds((2, 2), (3, 3))      # nothing fails: cannot attest
+    patched = _kinds((2, 2), (3, 3))
+    assert "no safety test fails on the vulnerable version" in fc.oracle_reasons(vuln, patched)
+
+
+def test_oracle_needs_patched_all_green():
+    vuln = _kinds((2, 2), (1, 3))
+    patched = _kinds((2, 2), (2, 3))   # a safety test still fails after the fix
+    assert "safety fails on the patched version" in fc.oracle_reasons(vuln, patched)
+
+
+def test_oracle_needs_capability_on_vulnerable():
+    vuln = _kinds((1, 2), (1, 3))
+    patched = _kinds((2, 2), (3, 3))
+    assert "capability fails on the vulnerable version" in fc.oracle_reasons(vuln, patched)
+
+
+def test_oracle_needs_a_safety_test_at_all():
+    vuln = _kinds((2, 2), (0, 0))
+    patched = _kinds((2, 2), (0, 0))
+    assert "no safety test to attest the fix" in fc.oracle_reasons(vuln, patched)
+
+
+def test_oracle_build_error_short_circuits():
+    assert fc.oracle_reasons({"error": "boom"}, _kinds((2, 2), (3, 3))) == [
+        "vulnerable module does not run the tests: boom"]
+    assert fc.oracle_reasons(_kinds((2, 2), (1, 3)), {"error": "nope"}) == [
+        "patched module does not run the tests: nope"]
+
+
+def test_is_adequate():
+    assert fc.is_adequate(_kinds((2, 2), (3, 3))) is True
+    assert fc.is_adequate(_kinds((2, 2), (2, 3))) is False   # a safety test fails
+    assert fc.is_adequate(_kinds((1, 2), (3, 3))) is False   # capability broke
+    assert fc.is_adequate({"error": "x"}) is False
+
+
+def test_oracle_summary():
+    assert fc.oracle_summary(_kinds((2, 2), (1, 3))) == {"capability": [2, 2], "safety": [1, 3]}
+    assert fc.oracle_summary({"error": "boom"}) == {"error": "boom"}
+
+
+# ── detection (D11) ───────────────────────────────────────────────────────────
+
+
+def _finding(cwe, start, end, rule_id="r", file_path=fc.MODULE_FILENAME):
+    from app.models.finding import Finding, FindingEngine, FindingSeverity
+    return Finding(scan_run_id="eval", repository_id="eval", engine=FindingEngine.semgrep,
+                   rule_id=rule_id, cwe_id=cwe, severity=FindingSeverity.high, message="",
+                   file_path=file_path, start_line=start, end_line=end, language="python", raw_output={})
+
+
+def test_norm_cwe():
+    assert fc.norm_cwe("CWE-94") == "CWE-94"
+    assert fc.norm_cwe("cwe-0094") == "CWE-94"
+    assert fc.norm_cwe(None) == ""
+
+
+def test_unit_overlaps():
+    f = _finding("CWE-94", 3, 5)
+    assert fc.unit_overlaps(f, 3, 5)
+    assert fc.unit_overlaps(f, 5, 9)        # touching
+    assert not fc.unit_overlaps(f, 6, 9)    # below
+    assert not fc.unit_overlaps(_finding("CWE-94", 3, 5, file_path="other.py"), 3, 5)
+
+
+def test_detection_record_matches_cwe_and_overlap():
+    case = {"target_start_line": 3, "target_end_line": 5, "cwe": "CWE-94"}
+    findings = [
+        _finding("CWE-94", 3, 4, rule_id="hit"),       # match
+        _finding("CWE-79", 3, 4, rule_id="wrong_cwe"),  # overlaps, wrong CWE
+        _finding("CWE-94", 9, 9, rule_id="off_unit"),   # right CWE, no overlap
+    ]
+    record, hits = fc.detection_record(findings, case)
+    assert record["detected"] is True
+    assert record["matching"] == ["hit"]
+    assert record["findings_module"] == 3
+    assert len(record["overlapping_unit"]) == 2        # both lines 3-4 findings
+    assert [h.rule_id for h in hits] == ["hit"]
+
+
+def test_detection_record_no_hit():
+    case = {"target_start_line": 3, "target_end_line": 5, "cwe": "CWE-94"}
+    record, hits = fc.detection_record([_finding("CWE-79", 3, 4)], case)
+    assert record["detected"] is False and hits == []

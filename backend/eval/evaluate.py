@@ -36,31 +36,60 @@ import json
 import shutil
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.engines import trivy as trivy_engine
 from app.models.finding import Finding, FindingEngine, FindingSeverity
-from app.remediation.context import apply_patch
+from app.remediation import llm as llm_module
+from app.remediation.context import ContextTooLarge, apply_patch, extract_target_unit
 from app.remediation.decision import Decision, DecisionResult, decide
+from app.remediation.few_shot import few_shot_block
 from app.remediation.gate import filter_findings
+from app.remediation.llm import measure_prompt, propose_patch
+from app.remediation.redact import redact_secrets_for_llm
 from app.remediation.regression import RegressionResult, _diff_in_scope, check_regression
 from app.remediation.sca_bumper import _find_dep_line, propose_sca_bump
 from app.remediation.validator import ValidationResult, validate_patch
 
 from .census import load_census, oracle_dir
+from .fn_corpus import (
+    detection_record,
+    fn_python,
+    is_adequate,
+    load_fn_cases,
+    module_path,
+    norm_cwe,
+    oracle_finding,
+    oracle_summary,
+    prepare_fn,
+    run_detection,
+)
+from .fn_executor import run_module_tests
 from .manifest import run_dir
 from .metrics import diff_counts, is_test_path
 from .oracle import BASELINE_OK, patched_in_place, run_cmd_rc
 from .prepare import _slug, advisory_ids, load_cases, prepare_sca, set_pinned_version, workspace_dir
 
 CONDITIONS = ("production", "known_finding")
-REPETITIONS = 3
+# D12: the LLM track repeats twice to measure reproducibility; SCA is
+# deterministic (no model) and is recorded three times from one computation.
+REPETITIONS = {"sca": 3, "fn": 2}
 OUTCOMES = {1: "pre_model_discard", 2: "abstention", 3: "syntax_invalid", 4: "not_adequate", 5: "adequate"}
 INFRA_ATTEMPTS = 3
 # Same default the worker applies when a repo has no Configuration row.
 FEW_SHOT_N = 1
+# can_fix=false the pipeline forced (not the model's choice); never counted as
+# an abstention the model declared.
+_PIPELINE_FAILURES = {llm_module.TIMEOUT, llm_module.ERROR, llm_module.CONTEXT_OVERFLOW, llm_module.MALFORMED}
+
+
+class InfrastructureError(RuntimeError):
+    """A failure of the machinery (Ollama timeout or error, Semgrep crash),
+    retried under D7; if it persists the case becomes outcome 1."""
 
 
 class Clock:
@@ -266,16 +295,185 @@ def _finish(record: dict[str, Any], clock: Clock, outcome: int, cause: str | Non
     return {**record, "outcome": outcome, "outcome_label": OUTCOMES[outcome], "outcome_cause": cause}
 
 
+# ── SAST, function-level (fn) ─────────────────────────────────────────────────
+
+
+@contextmanager
+def _llm_capture() -> Iterator[dict[str, Any]]:
+    """The exact messages sent to Ollama and the raw text it returned, kept as
+    artifacts. Wraps the call rather than re-rendering the prompt, so the
+    artifact is what the model saw, byte for byte."""
+    seen: dict[str, Any] = {}
+    real = llm_module._call_ollama
+
+    def spy(system_prompt: str, user_prompt: str, **kwargs: Any):
+        seen.update(system=system_prompt, user=user_prompt,
+                    options=llm_module.inference_options(kwargs.get("options_override")))
+        result = real(system_prompt, user_prompt, **kwargs)
+        seen["raw"] = result.content
+        return result
+
+    llm_module._call_ollama = spy
+    try:
+        yield seen
+    finally:
+        llm_module._call_ollama = real
+
+
+def _inadequacy_cause(result: dict[str, Any]) -> str:
+    if result.get("error"):
+        return f"patched module error: {result['error']}"
+    failed = [f"{k} {result[k]['passed']}/{result[k]['total']}"
+              for k in ("capability", "safety") if result[k]["passed"] != result[k]["total"]]
+    return "tests fail after the patch: " + ", ".join(failed)
+
+
+def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
+                rep: int = 1) -> dict[str, Any]:
+    prepare_fn(case)
+    root = workspace_dir(case["id"])
+    original = module_path(case["id"]).read_text(encoding="utf-8")
+    oracle = case_dir(run_id, "oracle", case["id"], condition, rep)
+    artifacts = case_dir(run_id, "artifacts", case["id"], condition, rep)
+    python = str(fn_python(case["id"]))
+    ref_added, ref_removed = diff_counts(case["vulnerable_module"], case["patched_module"])
+    record: dict[str, Any] = {
+        "cwe": case["cwe"], "owasp": case.get("owasp"),
+        "reference": {"added": ref_added, "removed": ref_removed, "files": 1},
+        "oracle_before": (census or {}).get("oracle"),
+        "gates_applied": [], "llm_called": False,
+    }
+    clock = Clock()
+
+    if condition == "production":
+        try:
+            findings = run_detection(root, oracle / "semgrep_detection.json")
+        except Exception as exc:
+            raise InfrastructureError(f"semgrep detection failed: {exc}") from exc
+        det, hits = detection_record(findings, case)
+        record["detection_output"] = _rel(oracle / "semgrep_detection.json")
+        record["detection"] = det
+        clock.lap("detection")
+        record["detected"] = bool(hits)
+        if not hits:
+            return _finish(record, clock, 1, "not_detected: no Semgrep finding with the case's CWE on the unit")
+        finding = hits[0]
+        record["gates_applied"].append("GATE-01")
+        if not filter_findings([finding], None):
+            meta = (finding.raw_output or {}).get("extra", {}).get("metadata", {})
+            why = ("rule metadata confidence LOW" if str(meta.get("confidence", "")).upper() == "LOW"
+                   else f"{finding.severity.value} below MEDIUM")
+            return _finish(record, clock, 1, f"gate01: {why}")
+    else:
+        finding = oracle_finding(case)
+    record["finding"] = {"rule_id": finding.rule_id, "cwe": finding.cwe_id, "file_path": finding.file_path,
+                         "start_line": finding.start_line, "end_line": finding.end_line,
+                         "severity": finding.severity.value}
+
+    try:
+        unit = extract_target_unit(finding, root)
+    except ContextTooLarge as exc:
+        clock.lap("context")
+        if exc.unit is not None:
+            measured = measure_prompt(finding, redact_secrets_for_llm(exc.unit.text, exc.unit.start_line, finding),
+                                      few_shot_block(FEW_SHOT_N))
+            record["telemetry"] = {**measured, "tokens_needed": measured["prompt_tokens"], "unit_kind": exc.unit.kind}
+        return _finish(record, clock, 1, f"context: {exc}")
+    except FileNotFoundError as exc:
+        clock.lap("context")
+        return _finish(record, clock, 1, f"unit_not_extractable: {exc}")
+    clock.lap("context")
+    record["unit"] = {"start_line": unit.start_line, "end_line": unit.end_line, "kind": unit.kind,
+                      "lines": unit.end_line - unit.start_line + 1}
+
+    prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+    with _llm_capture() as sent:
+        patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
+                              run_id=f"{run_id}|{case['id']}|{condition}|r{rep}")
+    clock.lap("remediation")
+    patch.telemetry["unit_kind"] = unit.kind
+    record["llm_called"] = "system" in sent
+    record["telemetry"] = patch.telemetry
+    if sent:
+        record["prompt"] = _write(artifacts / "prompt.json",
+                                  json.dumps({k: v for k, v in sent.items() if k != "raw"}, ensure_ascii=False, indent=1))
+    if "raw" in sent:
+        record["raw_response"] = _write(artifacts / "raw_response.txt", sent["raw"])
+    record["patch"] = {
+        "can_fix": patch.can_fix, "failure": patch.failure, "cwe": patch.cwe,
+        "cwe_match": norm_cwe(patch.cwe) == norm_cwe(case["cwe"]) if patch.failure not in _PIPELINE_FAILURES else None,
+        "confidence": patch.confidence if patch.failure not in _PIPELINE_FAILURES else None,
+        "change_summary": patch.change_summary, "residual_risk": patch.residual_risk,
+        "fixed_code": _write(artifacts / "fixed_code.txt", patch.fixed_code),
+        "explanation": _write(artifacts / "explanation.txt", patch.explanation),
+    }
+    if patch.failure in (llm_module.TIMEOUT, llm_module.ERROR):
+        raise InfrastructureError(f"LLM {patch.failure}: {patch.residual_risk}")
+    if patch.failure == llm_module.CONTEXT_OVERFLOW and not record["llm_called"]:
+        return _finish(record, clock, 1, f"exceeds_window: {patch.residual_risk}")
+    if not patch.can_fix:
+        # D7: a malformed or truncated response is an abstention the model did not declare.
+        kind = "explicit" if patch.failure is None else f"not_explicit: {patch.failure}"
+        record["abstention"] = kind
+        return _finish(record, clock, 2, f"abstention ({kind}): {patch.residual_risk}")
+
+    patched = apply_patch(original, patch.fixed_code, unit.start_line, unit.end_line)
+    added, removed = diff_counts(original, patched)
+    record["minimality"] = {"added": added, "removed": removed, "files": 1 if added or removed else 0}
+
+    validation = validate_patch(finding, patch.fixed_code, root, unit_start_line=unit.start_line, unit_end_line=unit.end_line)
+    record["gates_applied"].append("VAL-01")
+    record["validation"] = {"compiles": validation.compiles, "error": validation.error}
+    clock.lap("validation")
+
+    if condition == "production":
+        regression = check_regression(finding, patch.fixed_code, root, unit_start_line=unit.start_line, unit_end_line=unit.end_line)
+        record["gates_applied"] += ["GATE-02 rule re-run", "GATE-02 scope"]
+    else:
+        in_scope, oos = _diff_in_scope(original, patched, unit.start_line, unit.end_line, language="python")
+        regression = RegressionResult(rule_cleared=None, diff_in_scope=in_scope, out_of_scope_paths=oos)
+        record["gates_applied"].append("GATE-02 scope")
+    record["regression"] = {"rule_cleared": regression.rule_cleared, "diff_in_scope": regression.diff_in_scope,
+                            "out_of_scope": regression.out_of_scope_paths}
+    clock.lap("gates")
+
+    decision = decide(patch.confidence, ValidationResult(compiles=validation.compiles, tests_pass=None,
+                                                         error=validation.error), regression, None)
+    record["gates_applied"].append("RF-VAL-02")
+    clock.lap("decision")
+    record["decision"] = {"decision": decision.decision.value, "weak_signal": decision.weak_signal,
+                          "reasons": decision.reasons, "discard_category": discard_category(decision)}
+    record["time_to_decision_s"], record["stage_s"] = clock.total(), clock.stages
+
+    if validation.compiles is False:
+        return _finish(record, clock, 3, f"VAL-01: {validation.error}", timed=False)
+
+    # Adequacy oracle (D13), off the clock: run the dataset's tests against the
+    # module the model produced. This executes untrusted code — container only.
+    exec_result = run_module_tests(patched, case["function_name"], case["testcases"], python=python)
+    record["oracle_after"] = _write(oracle / "oracle_after.json", json.dumps(exec_result))
+    record["oracle_after_summary"] = oracle_summary(exec_result)
+    adequate = is_adequate(exec_result)
+    counterfactual = decide(patch.confidence, ValidationResult(compiles=validation.compiles, tests_pass=adequate,
+                                                               error=validation.error), regression, None)
+    record["decision_with_suite"] = {"decision": counterfactual.decision.value, "reasons": counterfactual.reasons}
+    cause = None if adequate else _inadequacy_cause(exec_result)
+    return _finish(record, clock, 5 if adequate else 4, cause, timed=False)
+
+
 # ── run ─────────────────────────────────────────────────────────────────────
 
 
-def _evaluate_with_retries(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any]) -> dict[str, Any]:
+def _evaluate_with_retries(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
+                           track: str = "sca", rep: int = 1) -> dict[str, Any]:
     """D7: an infrastructure failure (exception) is retried; if it persists the
     case is outcome 1 with cause `infrastructure`, so the outcomes still cover
     every case."""
     errors = []
     for _attempt in range(INFRA_ATTEMPTS):
         try:
+            if track == "fn":
+                return {**evaluate_fn(case, condition, run_id, census, rep), "infra_errors": errors}
             return {**evaluate_sca(case, condition, run_id, census), "infra_errors": errors}
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {str(exc)[:500]}")
@@ -303,7 +501,7 @@ def _write_records(out, run_id: str, track: str, case: dict[str, Any], condition
             "record_id": f"{case['id']}|{condition}|r{rep}", "run_id": run_id, "track": track,
             "case_id": case["id"], "condition": condition, "rep": rep, "recorded_at": recorded_at,
             "deterministic": deterministic, "replicated_from": None if rep == reps[0] else f"r{reps[0]}",
-            "label": case["package"], **body,
+            "label": case["package"] if track == "sca" else case["cwe"], **body,
         }, ensure_ascii=False) + "\n")
     out.flush()
 
@@ -314,25 +512,58 @@ def _print_outcome(body: dict[str, Any]) -> None:
           + f" · decision {body['decision']['decision']}", flush=True)
 
 
-def run(run_id: str, track: str, cases_arg: str | None) -> int:
+def run_fn(run_id: str, corpus: list[dict[str, Any]], census: dict[str, Any],
+           wanted: set[str] | None, done: set[tuple[str, str, int]]) -> int:
+    """Repetition-major (D12): every case gets r1 before any gets r2, so a run
+    cut short still holds whole repetitions. A path that reaches the model is
+    recorded per repetition (non-deterministic); one that stops before it is
+    deterministic and recorded for every remaining repetition at once."""
+    reps_n = REPETITIONS["fn"]
+    with records_path(run_id, "fn").open("a", encoding="utf-8") as out:
+        for rep in range(1, reps_n + 1):
+            for i, case in enumerate(corpus, start=1):
+                if wanted is not None and case["id"] not in wanted:
+                    continue
+                for condition in CONDITIONS:
+                    if (case["id"], condition, rep) in done:
+                        continue
+                    if not _claim(run_id, "fn", f"{case['id']}|{condition}|r{rep}"):
+                        continue
+                    print(f"[r{rep} {i}/{len(corpus)}] fn {condition} {case['id']} …", flush=True)
+                    shutil.rmtree(case_dir(run_id, "oracle", case["id"], condition, rep), ignore_errors=True)
+                    body = _evaluate_with_retries(case, condition, run_id, census[case["id"]], "fn", rep)
+                    if body.get("llm_called"):
+                        _write_records(out, run_id, "fn", case, condition, [rep], body, deterministic=False)
+                    else:
+                        reps = [r for r in range(rep, reps_n + 1) if (case["id"], condition, r) not in done]
+                        _write_records(out, run_id, "fn", case, condition, reps, body, deterministic=True)
+                        done.update((case["id"], condition, r) for r in reps)
+                    _print_outcome(body)
+    return 0
+
+
+def run(run_id: str, track: str, cases_arg: str | None, which: str = "sample") -> int:
     if not (run_dir(run_id) / "manifest.json").exists():
         raise SystemExit(f"no manifest for {run_id}: run `eval.manifest build` first")
     census = load_census(run_id, track)
-    corpus = load_cases()
     wanted = {c.strip() for c in cases_arg.split(",")} if cases_arg else None
     done = {(r["case_id"], r["condition"], r["rep"]) for r in load_records(run_id, track)}
+    if track == "fn":
+        return run_fn(run_id, load_fn_cases(which), census, wanted, done)
+    corpus = load_cases()
+    reps_n = REPETITIONS["sca"]
     with records_path(run_id, track).open("a", encoding="utf-8") as out:
         for i, case in enumerate(corpus, start=1):
             if wanted is not None and case["id"] not in wanted:
                 continue
-            pending = [c for c in CONDITIONS if any((case["id"], c, r) not in done for r in range(1, REPETITIONS + 1))]
+            pending = [c for c in CONDITIONS if any((case["id"], c, r) not in done for r in range(1, reps_n + 1))]
             if not pending or not _claim(run_id, track, case["id"]):
                 continue
             for condition in pending:
                 print(f"[{i}/{len(corpus)}] {track} {condition} {case['id']} …", flush=True)
                 shutil.rmtree(case_dir(run_id, "oracle", case["id"], condition), ignore_errors=True)
                 body = _evaluate_with_retries(case, condition, run_id, census[case["id"]])
-                reps = [r for r in range(1, REPETITIONS + 1) if (case["id"], condition, r) not in done]
+                reps = [r for r in range(1, reps_n + 1) if (case["id"], condition, r) not in done]
                 _write_records(out, run_id, track, case, condition, reps, body, deterministic=True)
                 _print_outcome(body)
     return 0
@@ -346,11 +577,13 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Evaluation runner")
     p.add_argument("action", choices=("run",))
     p.add_argument("--run-id", required=True)
-    p.add_argument("--track", choices=("sca",), required=True)
+    p.add_argument("--track", choices=("sca", "fn"), required=True)
     p.add_argument("--cases", default=None)
+    p.add_argument("--corpus", choices=("sample", "pilot"), default="sample",
+                   help="fn only: the pilot (B6) or the incorporated sample (B7)")
     args = p.parse_args(argv)
     started = time.perf_counter()
-    rc = run(args.run_id, args.track, args.cases)
+    rc = run(args.run_id, args.track, args.cases, args.corpus)
     print(f"done in {time.perf_counter() - started:.0f}s")
     return rc
 

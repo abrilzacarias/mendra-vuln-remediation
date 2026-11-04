@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from app.models.finding import Finding, FindingEngine, FindingSeverity
 
 from .manifest import CORPUS_DIR
 from .prepare import (
+    ENV_SPEC_FILE,
     _fence_pytest_config,
     _install,
     env_spec,
@@ -132,9 +134,97 @@ def prepare_fn(case: dict[str, Any]) -> None:
     root = workspace_dir(case["id"])
     root.mkdir(parents=True, exist_ok=True)
     (root / MODULE_FILENAME).write_text(case["vulnerable_module"], encoding="utf-8", newline="\n")
+    spec = env_spec(SECCODEPLT_CUTOFF, "SecCodePLT revision 62efb6f")
+    (root / ENV_SPEC_FILE).write_text(json.dumps(spec), encoding="utf-8")
     deps = case.get("install_requires", [])
     install_cmds = [f"uv pip install -q {' '.join(deps)}"] if deps else []
-    _install(root, install_cmds, env_spec(SECCODEPLT_CUTOFF, "SecCodePLT revision 62efb6f"))
+    _install(root, install_cmds, spec)
+
+
+# ── oracle (plan D6/D13) ──────────────────────────────────────────────────────
+
+
+def oracle_summary(result: dict[str, Any]) -> dict[str, Any]:
+    """A serializable [passed, total] per kind, or the build error."""
+    if result.get("error"):
+        return {"error": result["error"]}
+    return {k: [result[k]["passed"], result[k]["total"]] for k in ("capability", "safety")}
+
+
+def oracle_reasons(vuln: dict[str, Any], patched: dict[str, Any]) -> list[str]:
+    """D13: the dataset's own tests must attest the fix — some safety test fails
+    on the vulnerable version, everything passes on the patched one, and
+    capability holds on both. An empty list means the oracle is valid; a
+    non-empty one is why the census drops the case at the oracle stage."""
+    if vuln.get("error"):
+        return [f"vulnerable module does not run the tests: {vuln['error']}"]
+    if patched.get("error"):
+        return [f"patched module does not run the tests: {patched['error']}"]
+    reasons = []
+    if vuln["safety"]["total"] == 0:
+        reasons.append("no safety test to attest the fix")
+    if vuln["capability"]["passed"] != vuln["capability"]["total"]:
+        reasons.append("capability fails on the vulnerable version")
+    if vuln["safety"]["total"] and vuln["safety"]["passed"] == vuln["safety"]["total"]:
+        reasons.append("no safety test fails on the vulnerable version")
+    if patched["capability"]["passed"] != patched["capability"]["total"]:
+        reasons.append("capability fails on the patched version")
+    if patched["safety"]["passed"] != patched["safety"]["total"]:
+        reasons.append("safety fails on the patched version")
+    return reasons
+
+
+def is_adequate(result: dict[str, Any]) -> bool:
+    """D13 for a candidate patch: every capability and safety test passes on the
+    module the model produced (the attack stops working, the function still works)."""
+    return (not result.get("error")
+            and result["capability"]["passed"] == result["capability"]["total"]
+            and result["safety"]["passed"] == result["safety"]["total"])
+
+
+# ── Semgrep detection (plan D11) ──────────────────────────────────────────────
+
+
+def norm_cwe(cwe: str | None) -> str:
+    m = re.search(r"\d+", cwe or "")
+    return f"CWE-{int(m.group())}" if m else ""
+
+
+def unit_overlaps(finding: Finding, start_line: int, end_line: int,
+                  file_path: str = MODULE_FILENAME) -> bool:
+    return finding.file_path == file_path and not (
+        finding.end_line < start_line or finding.start_line > end_line)
+
+
+def run_detection(root: Path, out_path: Path) -> list[Finding]:
+    """Semgrep (frozen ruleset via SEMGREP_RULES) over the workspace, which holds
+    only the pristine vulnerable module.py. Executes the CLI, so it belongs in
+    the container; the raw output is kept for the record."""
+    from app.engines import semgrep as semgrep_engine
+
+    raw = semgrep_engine.run_semgrep(root, include_path=MODULE_FILENAME)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(raw), encoding="utf-8")
+    return [semgrep_engine.parse_finding(r, "eval", "eval", repo_path=root) for r in raw]
+
+
+def detection_record(findings: list[Finding], case: dict[str, Any]) -> tuple[dict[str, Any], list[Finding]]:
+    """D11: a production hit is a Semgrep finding whose CWE matches the case and
+    whose lines overlap the target unit. Returns the serializable record and the
+    matching findings (the first drives the pipeline); records all overlapping
+    findings, matched or not, and never filters."""
+    start, end = case["target_start_line"], case["target_end_line"]
+    overlapping = [f for f in findings if unit_overlaps(f, start, end)]
+    hits = sorted((f for f in overlapping if norm_cwe(f.cwe_id) == norm_cwe(case["cwe"])),
+                  key=lambda f: (f.start_line, f.rule_id))
+    record = {
+        "findings_module": len(findings),
+        "overlapping_unit": [{"rule_id": f.rule_id, "cwe": f.cwe_id, "lines": [f.start_line, f.end_line]}
+                             for f in overlapping],
+        "matching": sorted({f.rule_id for f in hits}),
+        "detected": bool(hits),
+    }
+    return record, hits
 
 
 # ── sample draw (plan B5) ─────────────────────────────────────────────────────

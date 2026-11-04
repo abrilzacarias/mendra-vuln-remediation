@@ -38,6 +38,18 @@ from git.exc import GitCommandError
 from app.engines import trivy as trivy_engine
 from app.models.finding import Finding
 
+from .fn_corpus import (
+    FN_DIR,
+    detection_record,
+    draw_sample_and_pilot,
+    fn_python,
+    load_fn_cases,
+    oracle_reasons,
+    oracle_summary,
+    prepare_fn,
+    run_detection,
+)
+from .fn_executor import run_module_tests
 from .manifest import CORPUS_DIR, run_dir
 from .metrics import is_test_path
 from .oracle import BASELINE_OK, calibrated, run_cmd_rc
@@ -49,12 +61,17 @@ from .prepare import (
     prepare_sca,
     select_cases,
     set_pinned_version,
+    venv_dir,
     workspace_dir,
     workspace_spec,
 )
 
-STAGES = ("env", "oracle", "suite")
+# The SCA funnel adds a suite stage (a bump can break the project suite); the fn
+# funnel stops at the oracle (plan B4: entorno → oráculo).
+STAGES_FOR = {"sca": ("env", "oracle", "suite"), "fn": ("env", "oracle")}
+STAGES = STAGES_FOR["sca"]
 V2_CORPUS_DIR = CORPUS_DIR / "v2"
+_EMPTY_TESTCASES = "testcases = {'capability': [], 'safety': []}"
 
 
 def census_path(run_id: str, track: str) -> Path:
@@ -145,6 +162,42 @@ def test_install_cmd(cmd: str) -> str | None:
     return shlex.join(["sh", "-c", " && ".join(leading)]) if leading else None
 
 
+def census_fn(case: dict[str, Any], logs: Path) -> dict[str, Any]:
+    """Two stages (plan B4). env: the module and its declared deps load. oracle:
+    the dataset's tests attest the fix (D13). Detection, third-party deps and
+    the D5 flag are recorded without filtering. The tests run untrusted dataset
+    code — this must execute in the no-network container (D16)."""
+    try:
+        prepare_fn(case)
+    except Exception as exc:
+        return _env_failure(exc)
+    python = str(fn_python(case["id"]))
+    loads = run_module_tests(case["vulnerable_module"], case["function_name"], _EMPTY_TESTCASES, python=python)
+    if loads.get("error"):
+        return _failed("env", f"module does not load: {loads['error']}", env_error_kind="load")
+
+    vuln = run_module_tests(case["vulnerable_module"], case["function_name"], case["testcases"], python=python)
+    patched = run_module_tests(case["patched_module"], case["function_name"], case["testcases"], python=python)
+    (logs / "oracle_vulnerable.json").write_text(json.dumps(vuln), encoding="utf-8")
+    (logs / "oracle_patched.json").write_text(json.dumps(patched), encoding="utf-8")
+    record: dict[str, Any] = {
+        "oracle": {"vulnerable": oracle_summary(vuln), "patched": oracle_summary(patched)},
+        "third_party_deps": case.get("install_requires", []),
+        "d5_modified": case.get("d5_modified", False),
+    }
+    reasons = oracle_reasons(vuln, patched)
+    if reasons:
+        return {**_failed("oracle", "; ".join(reasons)), **record}
+
+    try:
+        findings = run_detection(workspace_dir(case["id"]), logs / "semgrep_detection.json")
+        det, _ = detection_record(findings, case)
+    except Exception as exc:
+        det = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+    record["detection"] = det
+    return {"passed": True, "stage": None, "cause": None, **record}
+
+
 # ── run ─────────────────────────────────────────────────────────────────────
 
 
@@ -165,11 +218,26 @@ def _claim(run_id: str, track: str, case_id: str) -> bool:
     return True
 
 
+def _census_selected(track: str, cases_arg: str | None) -> list[dict[str, Any]]:
+    if track != "fn":
+        return select_cases(cases_arg, frame=True)
+    wanted = {c.strip() for c in cases_arg.split(",")} if cases_arg else None
+    selected = [c for c in load_fn_cases("frame") if wanted is None or c["id"] in wanted]
+    if wanted and (missing := wanted - {c["id"] for c in selected}):
+        raise ValueError(f"unknown case ids: {sorted(missing)}")
+    return selected
+
+
+def _freeze_record(venvs: list[Path]) -> dict[str, list[str]]:
+    return {p.parent.name.removesuffix(".venv"): p.read_text(encoding="utf-8").splitlines() for p in venvs}
+
+
 def run(run_id: str, track: str, cases_arg: str | None) -> int:
     if not (run_dir(run_id) / "manifest.json").exists():
         raise SystemExit(f"no manifest for {run_id}: run `eval.manifest build` first")
     done = load_census(run_id, track)
-    selected = select_cases(cases_arg, frame=True)
+    selected = _census_selected(track, cases_arg)
+    census_one = census_fn if track == "fn" else census_sca
     with census_path(run_id, track).open("a", encoding="utf-8") as out:
         for i, case in enumerate(selected, start=1):
             if case["id"] in done or not _claim(run_id, track, case["id"]):
@@ -180,15 +248,15 @@ def run(run_id: str, track: str, cases_arg: str | None) -> int:
             logs.mkdir(parents=True)
             started = time.perf_counter()
             try:
-                result = census_sca(case, logs)
+                result = census_one(case, logs)
             except Exception as exc:
                 result = _failed("env", f"harness: {type(exc).__name__}: {str(exc)[:600]}", env_error_kind="harness")
             ws = workspace_dir(case["id"])
+            venvs = [venv_dir(ws) / ".mendra_freeze.txt"] if track == "fn" else sorted(ws.glob("*.venv/.mendra_freeze.txt"))
             verdict = {
                 "id": case["id"], "track": track, **result,
                 "env_spec": workspace_spec(case["id"]),
-                "freeze": {p.parent.name.removesuffix(".venv"): p.read_text(encoding="utf-8").splitlines()
-                           for p in sorted(ws.glob("*.venv/.mendra_freeze.txt"))},
+                "freeze": _freeze_record([p for p in venvs if p.is_file()]),
                 "duration_s": round(time.perf_counter() - started, 1),
             }
             out.write(json.dumps(verdict, ensure_ascii=False) + "\n")
@@ -204,10 +272,10 @@ def run(run_id: str, track: str, cases_arg: str | None) -> int:
 
 def funnel(run_id: str, track: str) -> dict[str, Any]:
     """Counts per stage, in order, plus the passing ids. Origin = the frame."""
-    frame = [c["id"] for c in load_cases(frame=True)]
+    frame = [c["id"] for c in (load_fn_cases("frame") if track == "fn" else load_cases(frame=True))]
     verdicts = load_census(run_id, track)
     missing = [i for i in frame if i not in verdicts]
-    stages = {stage: sorted(i for i, v in verdicts.items() if v["stage"] == stage) for stage in STAGES}
+    stages = {stage: sorted(i for i, v in verdicts.items() if v["stage"] == stage) for stage in STAGES_FOR[track]}
     return {
         "origin": len(frame),
         **stages,
@@ -216,7 +284,30 @@ def funnel(run_id: str, track: str) -> dict[str, Any]:
     }
 
 
+def select_fn(run_id: str, seed: int) -> int:
+    """Draw the sample (50) and the pilot (10) from the census-passing cases and
+    write both corpus files (plan B5). The frame case is written verbatim: each
+    fn case is self-contained (module text and tests), so evaluate reloads it."""
+    f = funnel(run_id, "fn")
+    if f["missing"]:
+        print(f"no census verdict for {len(f['missing'])} frame cases: {f['missing'][:20]}", file=sys.stderr)
+        return 2
+    sample_ids, pilot_ids = draw_sample_and_pilot(f["passed"], seed=seed)
+    frame = {c["id"]: c for c in load_fn_cases("frame")}
+    for which, ids in (("sample", sample_ids), ("pilot", pilot_ids)):
+        (FN_DIR / f"{which}.jsonl").write_text(
+            "".join(json.dumps(frame[i], ensure_ascii=False) + "\n" for i in ids), encoding="utf-8")
+    (run_dir(run_id) / "selection_fn.json").write_text(json.dumps(
+        {"run_id": run_id, "track": "fn", "passed": len(f["passed"]), "seed": seed,
+         "sample": sample_ids, "pilot": pilot_ids}, indent=2), encoding="utf-8")
+    print(f"fn: origin {f['origin']}, env {len(f['env'])}, oracle {len(f['oracle'])}, "
+          f"passed {len(f['passed'])} → sample {len(sample_ids)}, pilot {len(pilot_ids)}")
+    return 0
+
+
 def select(run_id: str, track: str, n: int | None, seed: int) -> int:
+    if track == "fn":
+        return select_fn(run_id, seed)
     f = funnel(run_id, track)
     if f["missing"]:
         print(f"no census verdict for {len(f['missing'])} frame cases: {f['missing']}", file=sys.stderr)
@@ -249,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Census funnel and corpus selection")
     p.add_argument("action", choices=("run", "select"))
     p.add_argument("--run-id", required=True)
-    p.add_argument("--track", choices=("sca",), required=True)
+    p.add_argument("--track", choices=("sca", "fn"), required=True)
     p.add_argument("--cases", default=None)
     p.add_argument("--n", type=int, default=None, help="draw at most N of the passing cases")
     p.add_argument("--seed", type=int, default=42)
