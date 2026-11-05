@@ -29,7 +29,7 @@ Progresión de la adecuación según se aplicaron palancas generales: **0/8 (mod
 | Adecuación funcional | 22/30 = 73,3 % | 27/30 = 90,0 % |
 | Detección (Trivy) | 30/30 = 100 % | — |
 
-**Lectura de una línea:** en SCA la remediación es un *bumper* determinista y rinde muy alto (73–90 %); en SAST el LLM local alcanza **50 % de adecuación** sobre hallazgos localizados, y la **detección por patrones es el cuello de botella** (22 %), por razones estructurales que se explican abajo.
+**Lectura de una línea:** en SCA la remediación es un *bumper* determinista y rinde muy alto (73–90 %); en SAST el LLM local alcanza **72 % de adecuación** sobre hallazgos localizados, y la **detección por patrones es el cuello de botella** (24 %), por razones estructurales que se explican abajo.
 
 ---
 
@@ -77,7 +77,7 @@ SecCodePLT es "código con bugs + tests" → sirve para SAST, pero **no tiene `r
 - **Piloto (8 casos)** y **dos draws de validación de 10** (semillas 123 y 456) — **conjunto de desarrollo**: se usaron para *descubrir* qué palancas ayudan. No se reportan como resultado.
 - **Muestra held-out de 50 casos** (semilla 999, disjunta de los 28 anteriores, 16 de las 17 clases) — **el número de la tesis**. Nunca se tuneó sobre ella.
 
-> **Por qué importa la separación dev/held-out:** afinar sobre los casos que después se reportan es sobreajuste. El 50 % y el 22 % son sobre casos que **no** se tocaron durante el ajuste. Esto evita el problema de fuga de datos que infló cifras de trabajos previos (ver §7).
+> **Por qué importa la separación dev/held-out:** afinar sobre los casos que después se reportan es sobreajuste. El 72 % y el 24 % son sobre casos que **no** se tocaron durante el ajuste. Esto evita el problema de fuga de datos que infló cifras de trabajos previos (ver §7).
 
 ## 4. Decisiones y palancas
 
@@ -141,7 +141,7 @@ Las clases que resisten son las de **razonamiento multi-camino / control-faltant
 
 Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/python` + `p/security-audit` (agregar más packs no cambió nada: el techo no es de ruleset) → **12/50** con dos reglas propias **generales** (`mendra-custom.yaml`): ReDoS por cuantificador anidado (CWE-1333) y algoritmo de hash elegido en runtime (CWE-327).
 
-**Producción end-to-end (detectar Y remediar): ~1/50.** De los 12 que Semgrep detecta en el draw 2024, solo **1** termina en un parche adecuado. Es el embudo real de un despliegue: la detección y la remediación **tienen que coincidir en el mismo caso**, y las clases que el SAST por patrones ve (sinks: eval, pickle, cripto) no siempre son las que el LLM repara bien. Por eso se evalúan las dos condiciones por separado: `known_finding` (61 %) mide el techo de **remediación** dado un hallazgo correcto; `production` (~2 %) mide el extremo a extremo, dominado por el cuello de botella de **detección**.
+**Producción end-to-end (detectar Y remediar): ~1/50.** De los 12 que Semgrep detecta en el draw 2024, solo **1** termina en un parche adecuado. Es el embudo real de un despliegue: la detección y la remediación **tienen que coincidir en el mismo caso**, y las clases que el SAST por patrones ve (sinks: eval, pickle, cripto) no siempre son las que el LLM repara bien. Por eso se evalúan las dos condiciones por separado: `known_finding` (72 %) mide el techo de **remediación** dado un hallazgo correcto; `production` (~2 %) mide el extremo a extremo, dominado por el cuello de botella de **detección**.
 
 **Detecta las clases con un *sink* o patrón real en la función:** CWE-502 3/3, CWE-94 2/2, CWE-95 1/1, CWE-327 2/2, CWE-77 1/2, CWE-1333 2/5.
 
@@ -179,7 +179,7 @@ Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/py
 
 ## 8. Validez y amenazas
 
-- **El setting de adecuación es más fácil** que los benchmarks repo-level: `known_finding` entrega un hallazgo correcto, y las funciones son sintéticas y localizadas, con oráculo ejecutable. Por eso el 50 % **no** se debe presentar como "superamos a VulRepair en la misma tarea", sino como "un modelo local alcanza 50 % de adecuación medida por ejecución en una tarea bien acotada".
+- **El setting de adecuación es más fácil** que los benchmarks repo-level: `known_finding` entrega un hallazgo correcto, y las funciones son sintéticas y localizadas, con oráculo ejecutable. Por eso el 72 % **no** se debe presentar como "superamos a VulRepair en la misma tarea", sino como "un modelo local alcanza 72 % de adecuación medida por ejecución en una tarea bien acotada".
 - **La baja detección es un artefacto del corpus**, no del motor: SecCodePLT abstrae los sinks. En despliegue real Semgrep detecta más.
 - **Desarrollo guiado por evaluación — controlado.** El desarrollo fue iterativo y guiado por la evaluación (se miraban los fallos y se agregaban palancas). Eso es legítimo *si* el número final sale de una config congelada medida una sola vez sobre datos no usados. Para garantizarlo: las palancas se desarrollaron sobre un conjunto de desarrollo (piloto + draws de 10); la config se **congeló**; y el número se reporta sobre draws held-out. La corrida final (**semilla 2024, 72 %**) es **totalmente limpia** y **valida que las palancas generalizan** (CWE-918 2/2 en casos nunca vistos), lo que descarta que las correcciones de RAG fueran overfit. El número de la tesis es ese: **72 %, una sola corrida final**.
 - **Sin fuga de datos entre splits:** sorteos con semilla fija, draws disjuntos entre sí y del dev set; safety fuera de toda selección del pipeline.
