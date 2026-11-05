@@ -331,8 +331,18 @@ def _inadequacy_cause(result: dict[str, Any]) -> str:
     return "tests fail after the patch: " + ", ".join(failed)
 
 
-def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, patch: Patch,
-                  original: str, unit: Any, root: Path, tag: str) -> Patch | None:
+def _surrounding_module(original: str, unit: Any) -> str:
+    """The module code around the target unit (everything outside its line span),
+    handed to the model as read-only reference (RF-SAST-02) so it can see the
+    definitions, helpers and allow-lists the fix must use — a function-only view
+    hid the ALLOWED_* tables and data classes these fixes depend on. Empty when
+    the unit is the whole module."""
+    lines = original.splitlines(keepends=True)
+    return "".join(lines[:unit.start_line - 1] + lines[unit.end_line:]).strip()
+
+
+def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, surrounding_context: str,
+                  patch: Patch, original: str, unit: Any, root: Path, tag: str) -> Patch | None:
     """RF-VAL-01 repair loop: if a can_fix patch fails a *deterministic* gate — it
     does not compile, cannot be applied, or changes lines outside the unit
     (GATE-02 scope) — hand that error back for a single retry. Only compile/scope
@@ -364,7 +374,8 @@ def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, pat
         "on its own, and changes only lines inside the unit. Do not repeat the error."
     )
     retry = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
-                          behavior_context=behavior_context, repair_feedback=feedback, run_id=f"{tag}|repair")
+                          behavior_context=behavior_context, surrounding_context=surrounding_context,
+                          repair_feedback=feedback, run_id=f"{tag}|repair")
     return retry if retry.can_fix else None
 
 
@@ -428,11 +439,12 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
 
     prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
     bc = behavior_examples(case)
+    sc = _surrounding_module(original, unit)
     tag = f"{run_id}|{case['id']}|{condition}|r{rep}"
     with _llm_capture() as sent:
         patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
-                              behavior_context=bc, run_id=tag)
-        repaired = _maybe_repair(finding, prompt_unit, bc, patch, original, unit, root, tag)
+                              behavior_context=bc, surrounding_context=sc, run_id=tag)
+        repaired = _maybe_repair(finding, prompt_unit, bc, sc, patch, original, unit, root, tag)
         if repaired is not None:
             patch = repaired
     clock.lap("remediation")

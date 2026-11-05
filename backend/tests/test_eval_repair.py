@@ -30,7 +30,7 @@ def _validation(compiles, error=None):
 
 
 def test_no_repair_on_abstention():
-    assert ev._maybe_repair(_finding(), "u", "", _patch(can_fix=False, code=""),
+    assert ev._maybe_repair(_finding(), "u", "", "", _patch(can_fix=False, code=""),
                             "orig", _Unit(), Path("x"), "t") is None
 
 
@@ -38,7 +38,7 @@ def test_no_repair_when_compiles_and_in_scope(monkeypatch):
     monkeypatch.setattr(ev, "validate_patch", lambda *a, **k: _validation(True))
     monkeypatch.setattr(ev, "apply_patch", lambda *a, **k: "patched")
     monkeypatch.setattr(ev, "_diff_in_scope", lambda *a, **k: (True, []))
-    assert ev._maybe_repair(_finding(), "u", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
+    assert ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
 
 
 def test_retries_on_compile_failure_without_leaking_safety(monkeypatch):
@@ -50,7 +50,7 @@ def test_retries_on_compile_failure_without_leaking_safety(monkeypatch):
         return _patch(code="def f():\n    return 2\n")
 
     monkeypatch.setattr(ev, "propose_patch", fake_propose)
-    out = ev._maybe_repair(_finding(), "u", "BEHAVIOR", _patch(), "orig", _Unit(), Path("x"), "t")
+    out = ev._maybe_repair(_finding(), "u", "BEHAVIOR", "", _patch(), "orig", _Unit(), Path("x"), "t")
     assert out is not None and out.fixed_code.endswith("return 2\n")
     assert "'(' was never closed" in captured["repair_feedback"]
     assert "safety" not in captured["repair_feedback"].lower()
@@ -60,7 +60,7 @@ def test_retries_on_compile_failure_without_leaking_safety(monkeypatch):
 def test_retry_abstention_yields_none(monkeypatch):
     monkeypatch.setattr(ev, "validate_patch", lambda *a, **k: _validation(False, "boom"))
     monkeypatch.setattr(ev, "propose_patch", lambda *a, **k: _patch(can_fix=False, code=""))
-    assert ev._maybe_repair(_finding(), "u", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
+    assert ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
 
 
 def test_out_of_scope_triggers_repair(monkeypatch):
@@ -70,5 +70,17 @@ def test_out_of_scope_triggers_repair(monkeypatch):
     captured = {}
     monkeypatch.setattr(ev, "propose_patch",
                         lambda finding, unit, **kw: (captured.update(kw), _patch())[1])
-    out = ev._maybe_repair(_finding(), "u", "", _patch(), "orig", _Unit(), Path("x"), "t")
+    out = ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t")
     assert out is not None and "out-of-scope" in captured["repair_feedback"]
+
+
+def test_surrounding_module_excludes_the_unit():
+    original = "A = 1\nB = 2\ndef f():\n    return A + B\nC = 3\n"
+
+    class U:
+        start_line = 3
+        end_line = 4
+
+    sur = ev._surrounding_module(original, U())
+    assert "A = 1" in sur and "B = 2" in sur and "C = 3" in sur
+    assert "def f" not in sur and "return A + B" not in sur

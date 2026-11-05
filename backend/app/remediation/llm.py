@@ -94,6 +94,7 @@ def propose_patch(
     options_override: dict | None = None,
     project_context: str = "",
     behavior_context: str = "",
+    surrounding_context: str = "",
     repair_feedback: str = "",
     run_id: str | None = None,
 ) -> Patch:
@@ -109,7 +110,7 @@ def propose_patch(
     system_prompt = _load_system_prompt()
     user_prompt = _render_user_prompt(
         finding, target_unit, few_shot_examples, output_language, project_context,
-        behavior_context, repair_feedback,
+        behavior_context, surrounding_context, repair_feedback,
     )
     model_name = model or settings.llm_model
     num_ctx = int((options_override or {}).get("num_ctx") or settings.llm_num_ctx)
@@ -303,6 +304,7 @@ def _render_user_prompt(
     output_language: str,
     project_context: str = "",
     behavior_context: str = "",
+    surrounding_context: str = "",
     repair_feedback: str = "",
 ) -> str:
     template = (_PROMPTS_DIR / "user_template.txt").read_text(encoding="utf-8")
@@ -328,6 +330,11 @@ def _render_user_prompt(
         few_shot_examples=few_shot_examples or "(no worked examples available)",
         output_language=output_language,
     )
+    if surrounding_context:
+        rendered += ("\n\nSurrounding module code (read-only, for reference only — do NOT modify "
+                     "it or include it in fixed_code). It shows the definitions, helpers and "
+                     "allow-lists the target unit can use:\n"
+                     f"```{finding.language or ''}\n{surrounding_context}\n```")
     if behavior_context:
         rendered += ("\n\nKnown valid behavior — these calls must keep working exactly as "
                      "they do now; your fix must not change their results:\n" + behavior_context)
