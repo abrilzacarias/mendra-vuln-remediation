@@ -50,8 +50,8 @@
   "CWE-918": {
     "name": "Server-Side Request Forgery (SSRF)",
     "definition": "The web server receives a URL or similar request from an upstream component and retrieves the contents of this URL, but does not sufficiently ensure that the request is being sent to the expected destination.",
-    "secure_pattern": "Validate URLs against an allow-list of hosts/schemes. Reject private IP ranges and loopback addresses. Resolve the hostname once and pin to that address for the request.",
-    "canonical_fix_shape": "Before requests.get(user_url), parse the URL, check scheme in {http, https}, resolve the host, verify it is not in private ranges (10/8, 172.16/12, 192.168/16, 127/8, ::1)."
+    "secure_pattern": "Validate the URL's host against an allow-list of permitted hostnames, and reject internal/loopback/private hostnames. Compare the hostname directly as a string (and against any allow-list or internal-pattern constants already present in the unit); do NOT resolve it to an IP — a self-contained hostname check needs no network and cannot be defeated by a failed lookup.",
+    "canonical_fix_shape": "Parse the URL with urlparse; require scheme in {http, https}; check parsed_url.hostname against the unit's allow-list of permitted hosts (e.g. an ALLOWED_*_DOMAINS list) and reject anything not in it; also reject hostnames matching the unit's internal/loopback patterns. Do NOT resolve the host to an IP (no DNS) — match the hostname directly so the fix works offline. Raise ValueError on rejection."
   },
   "CWE-287": {
     "name": "Improper Authentication",
