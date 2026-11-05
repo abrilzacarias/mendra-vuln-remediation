@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 
@@ -32,10 +33,14 @@ RULESET = "/app/eval/corpus/rulesets/owasp-top-ten.yaml"
 
 
 def docker_cmd(name: str, args: list[str]) -> list[str]:
+    # EVAL_LLM_MODEL lets a run swap the model (e.g. a 7B-vs-14B ablation)
+    # without editing code; the manifest records the resolved name + digest, so
+    # the mixing guard still refuses to combine two models in one run-id.
+    model = os.environ.get("EVAL_LLM_MODEL", "qwen2.5-coder:7b")
     return [
         "docker", "run", "--rm", "--name", name,
         "--env-file", str(REPO_DIR / ".env"),
-        "-e", "LLM_MODEL=qwen2.5-coder:7b",
+        "-e", f"LLM_MODEL={model}",
         "-e", f"SEMGREP_RULES={RULESET}",
         "-e", "OLLAMA_URL=http://host.docker.internal:11434",
         "--add-host", "host.docker.internal:host-gateway",
