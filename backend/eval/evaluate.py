@@ -457,6 +457,50 @@ def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, sur
     return retry
 
 
+# Best-of-N (plan #3): the greedy temp=0 candidate plus a few sampled ones; keep
+# the best by a RF-VAL-01 ranking that never reads safety. Raises the rate when
+# the model is sometimes right and sometimes wrong on a case.
+BEST_OF_N = 3
+_SAMPLE_SEEDS = (11, 23, 37)
+_SAMPLE_OPTS = {"temperature": 0.6, "top_p": 0.95}
+
+
+def _candidate_score(finding: Finding, patch: Patch, original: str, unit: Any,
+                     root: Path, case: dict[str, Any], python: str) -> tuple:
+    """Rank a candidate WITHOUT reading safety: a real, compiling, in-scope patch
+    that keeps the most valid behavior wins. Higher tuple sorts first."""
+    if not (patch.can_fix and patch.fixed_code.strip()):
+        return (0, 0, 0.0, 0.0)
+    if _static_defect(finding, patch, original, unit, root) is not None:
+        return (1, 0, 0.0, patch.confidence)
+    patched = apply_patch(original, patch.fixed_code, unit.start_line, unit.end_line)
+    res = run_module_tests(patched, case["function_name"], case["testcases"], python=python)
+    if res.get("error"):
+        return (1, 0, 0.0, patch.confidence)
+    cap = res.get("capability") or {"passed": 0, "total": 0}
+    cap_frac = cap["passed"] / cap["total"] if cap["total"] else 1.0
+    return (1, 1, round(cap_frac, 4), patch.confidence)
+
+
+def _best_of_n(finding: Finding, prompt_unit: str, bc: str, sc: str, original: str,
+               unit: Any, root: Path, case: dict[str, Any], python: str, tag: str) -> Patch:
+    """Sample BEST_OF_N candidates (first greedy/temp=0, rest sampled) and return
+    the highest-ranked by _candidate_score. Safety never enters the choice."""
+    best: Patch | None = None
+    best_score: tuple | None = None
+    for i in range(BEST_OF_N):
+        opts = None if i == 0 else {**_SAMPLE_OPTS, "seed": _SAMPLE_SEEDS[(i - 1) % len(_SAMPLE_SEEDS)]}
+        cand = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
+                             behavior_context=bc, surrounding_context=sc,
+                             options_override=opts, run_id=f"{tag}|cand{i}")
+        if cand.can_fix:
+            cand.fixed_code = _ensure_stdlib_imports(cand.fixed_code)
+        score = _candidate_score(finding, cand, original, unit, root, case, python)
+        if best_score is None or score > best_score:
+            best, best_score = cand, score
+    return best
+
+
 def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
                 rep: int = 1) -> dict[str, Any]:
     prepare_fn(case)
@@ -520,15 +564,12 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
     sc = _surrounding_module(original, unit)
     tag = f"{run_id}|{case['id']}|{condition}|r{rep}"
     with _llm_capture() as sent:
-        patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
-                              behavior_context=bc, surrounding_context=sc, run_id=tag)
-        if patch.can_fix:
-            patch.fixed_code = _ensure_stdlib_imports(patch.fixed_code)
+        patch = _best_of_n(finding, prompt_unit, bc, sc, original, unit, root, case, python, tag)
         repaired = _maybe_repair(finding, prompt_unit, bc, sc, patch, original, unit, root, case, python, tag)
         if repaired is not None:
             patch = repaired
     clock.lap("remediation")
-    record["repaired"] = repaired is not None
+    record["sampled"], record["repaired"] = BEST_OF_N, repaired is not None
     patch.telemetry["unit_kind"] = unit.kind
     record["llm_called"] = "system" in sent
     record["telemetry"] = patch.telemetry

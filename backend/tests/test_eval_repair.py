@@ -134,6 +134,27 @@ def test_surrounding_module_drops_imports_keeps_definitions():
     assert "import os" not in sur and "from x import y" not in sur and "def f" not in sur
 
 
+def test_candidate_score_ranks_real_compiling_capability_first(monkeypatch):
+    monkeypatch.setattr(ev, "_static_defect", lambda *a, **k: None)
+    monkeypatch.setattr(ev, "apply_patch", lambda *a, **k: "patched")
+    monkeypatch.setattr(ev, "run_module_tests", lambda *a, **k: _tests(cap=(1, 2)))
+    assert ev._candidate_score(_finding(), _patch(), "orig", _Unit(), Path("x"), CASE, "py") == (1, 1, 0.5, 0.9)
+    assert ev._candidate_score(_finding(), _patch(can_fix=False, code=""),
+                               "orig", _Unit(), Path("x"), CASE, "py") == (0, 0, 0.0, 0.0)
+
+
+def test_best_of_n_picks_highest_capability(monkeypatch):
+    monkeypatch.setattr(ev, "_static_defect", lambda *a, **k: None)
+    monkeypatch.setattr(ev, "apply_patch", lambda *a, **k: "patched")
+    monkeypatch.setattr(ev, "_ensure_stdlib_imports", lambda c: c)
+    codes = iter(["c0", "c1", "c2"])
+    monkeypatch.setattr(ev, "propose_patch", lambda finding, unit, **kw: _patch(code=next(codes)))
+    caps = iter([(0, 2), (2, 2), (1, 2)])  # second candidate preserves all capability
+    monkeypatch.setattr(ev, "run_module_tests", lambda *a, **k: _tests(cap=next(caps)))
+    out = ev._best_of_n(_finding(), "u", "", "", "orig", _Unit(), Path("x"), CASE, "py", "t")
+    assert out.fixed_code == "c1"
+
+
 def test_surrounding_module_empty_when_only_imports():
     original = "import os\nimport hmac\ndef f():\n    return 1\n"
 
