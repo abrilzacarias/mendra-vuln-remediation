@@ -58,6 +58,17 @@ Cada caso termina en exactamente uno de cinco desenlaces: **1** descarte pre-mod
 
 ## 3. Corpus — SecCodePLT
 
+### 3.0 ¿Por qué SAST y SCA usan corpus distintos? (en simple)
+
+Porque arreglan cosas distintas, y cada prueba necesita datos que *tengan* eso que arregla:
+
+- **SCA** arregla una **librería que usás** (no la escribiste vos): la solución es **subir su versión**. Para evaluarlo hace falta **proyectos reales con un `requirements.txt`**.
+- **SAST** arregla **código que escribiste vos**: la solución es **reescribir ese código**. Para evaluarlo hace falta **código con un bug y un test** que diga si quedó bien.
+
+SecCodePLT es "código con bugs + tests" → sirve para SAST, pero **no tiene `requirements.txt`**, así que no se puede usar para SCA. El corpus de SCA son proyectos reales con librerías → sirve para SCA, pero **no tiene bugs de código con tests**, así que no sirve para SAST. En las dos vías el juez es el mismo —¿quedó arreglado sin romper nada?, verificado por ejecución—; lo único que cambia es el material, **por necesidad del problema, no por capricho**. (Decisión D7 del plan.)
+
+
+
 **Fuente:** Yang et al., 2024, *SecCodePLT*, arXiv:2410.11096; dataset `Virtue-AI-HUB/SecCodePLT` (HF, MIT), revisión fijada. Se usan los **819 casos con tests ejecutables** (D2: sin oráculo ejecutable no se puede juzgar la adecuación). Cubren **17 CWE** (sin CWE-89/22/78, que no tienen casos con tests). Cada caso es una función con su versión vulnerable, su versión corregida, y los tests de capability/safety.
 
 **Sorteos (todos con semilla fija, disjuntos entre sí):**
