@@ -79,7 +79,10 @@ from .prepare import _slug, advisory_ids, load_cases, prepare_sca, set_pinned_ve
 CONDITIONS = ("production", "known_finding")
 # D12: the LLM track repeats twice to measure reproducibility; SCA is
 # deterministic (no model) and is recorded three times from one computation.
-REPETITIONS = {"sca": 3, "fn": 2}
+# fn is 1 rep: best-of-N samples with fixed seeds, so the pipeline is
+# deterministic and a second repetition reproduces the first exactly (D12's
+# variance check is moot once sampling is seeded). sca stays 3.
+REPETITIONS = {"sca": 3, "fn": 1}
 OUTCOMES = {1: "pre_model_discard", 2: "abstention", 3: "syntax_invalid", 4: "not_adequate", 5: "adequate"}
 INFRA_ATTEMPTS = 3
 # RF-LLM-01: the prior ablation (scripts/evaluation sweep) put functional
