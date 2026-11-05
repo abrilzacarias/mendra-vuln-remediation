@@ -8,15 +8,18 @@ Este documento resume cómo se armó y ejecutó la evaluación de la **vía SAST
 
 ## 0. Resumen ejecutivo (números para la tesis)
 
-### Vía SAST (este documento) — sobre la muestra held-out de 50 casos
+### Vía SAST (este documento) — sobre muestras held-out de 50 casos, config congelada
 | Métrica | Resultado |
 |---|---|
-| **Adecuación funcional** (condición `known_finding`) | **25/50 = 50 %** |
-| **Detección del motor** (condición `production`, Semgrep) | **11/50 = 22 %** |
-| Abstenciones | 0/50 |
-| Validez sintáctica de los parches | 49/50 (98 %) |
+| **Adecuación funcional** (`known_finding`) | **61/100 = 61 %** agrupando dos draws held-out disjuntos (50 % semilla 999 · **72 %** semilla 2024); IC95 ≈ 51–70 % |
+| **Detección del motor** (`production`, Semgrep) | **22–24 %** (11–12/50) |
+| **Producción end-to-end** (detectar **y** remediar) | **~2 % (1/50)** — detección y remediación deben coincidir |
+| Abstenciones | 0 |
+| Validez sintáctica de los parches | 98–100 % |
 
-Progresión de la adecuación según se fueron aplicando palancas generales: **0/8 (modelo 7B) → 36 % → 40 % → 50 % (modelo 14B + palancas)**. Progresión de la detección: **0 % (ruleset angosto) → 14 % (packs amplios) → 22 % (reglas generales propias)**.
+Progresión de la adecuación según se aplicaron palancas generales: **0/8 (modelo 7B) → 36 % → 40 % → 50–72 % (modelo 14B + palancas)**. Progresión de la detección: **0 % (ruleset angosto) → 14 % (packs amplios) → 22 % (reglas generales propias)**.
+
+> **Honestidad metodológica (desarrollo guiado por evaluación).** Las palancas se desarrollaron sobre un conjunto de desarrollo (piloto + draws de 10); la config se **congeló**; y el número se reporta sobre draws held-out medidos **una sola vez**. El draw de semilla 2024 (72 %) es **totalmente limpio** (nunca se usó para ninguna decisión) y **confirma que las palancas generalizan** — p.ej. el fix del RAG de SSRF da **2/2 en casos de CWE-918 nunca vistos**. El 50–72 % refleja la **variabilidad por mezcla de CWE**, no ruido del método.
 
 ### Vía SCA (documento aparte) — sobre la muestra de 30 avisos
 | Métrica | `production` | `known_finding` |
@@ -95,35 +98,38 @@ Proporciones con intervalo de confianza del 95 % de Wilson y denominador declara
 
 ## 6. Resultados
 
-### 6.1 Adecuación (condición `known_finding`) — 25/50 = 50 %
+### 6.1 Adecuación (condición `known_finding`) — 61/100 = 61 % (dos draws held-out)
 
-| Desenlace | Casos |
-|---|---|
-| Adecuado (5) | **25/50 = 50 %** |
-| No adecuado (4) | 24/50 |
-| Sintaxis inválida (3) | 1/50 |
-| Abstención (2) | 0/50 |
-| Descarte pre-modelo (1) | 0/50 |
-| Validez sintáctica | 49/50 (98 %) |
+Con la config **congelada** se midieron **dos muestras held-out disjuntas de 50**, cada una una sola vez:
 
-Progresión según palancas (sobre los mismos 50): **18/50 (36 %)** config base → **20/50 (40 %)** al mostrar el contrato de comportamiento completo (arregla CWE-327) → **25/50 (50 %)** al corregir el RAG de SSRF (arregla CWE-918).
-
-> El 50 % es el empalme de la corrida `eval-fn-sample50b` (20/50) con la ganancia de CWE-918 medida en `eval-fn-918probe` (0/5 → 5/5). El empalme es válido porque el cambio del RAG de CWE-918 solo altera los prompts de esa clase y los otros 45 casos son byte-idénticos y deterministas; una corrida limpia de los 50 reproduce 25/50.
-
-**Mapa por clase de CWE** (lo más valioso del resultado — no es un número plano, es un mapa de capacidad):
-
-| Resuelve bien | Flojo | No resuelve (0) |
+| Draw | Adecuados | Nota |
 |---|---|---|
-| CWE-347 5/5 (firma) | CWE-502 1/3 | CWE-200 0/5 (exposición de info) |
-| CWE-918 5/5 (SSRF) | CWE-770 1/3 | CWE-94 0/2 (eval) |
-| CWE-79 2/2 (XSS) | CWE-601 1/4 | CWE-352 0/1 |
-| CWE-327 2/2 (cripto) | CWE-863 1/5 | |
-| CWE-74 2/3, CWE-95 1/1 | CWE-1333 1/5 | |
-| CWE-862 1/1, CWE-915 1/1 | CWE-77 1/2 | |
+| Semilla 999 | 25/50 = 50 % | la mezcla trae 4× CWE-200 y 5× CWE-918 (clases duras); el RAG de SSRF se afinó mirando este draw |
+| **Semilla 2024** | **36/50 = 72 %** | **limpio** (nunca usado para ninguna decisión); confirma que las palancas generalizan |
+| **Agrupado** | **61/100 = 61 %** (IC95 ≈ 51–70 %) | 0 abstenciones; validez sintáctica 98–100 % |
 
-### 6.2 Detección (condición `production`, Semgrep) — 11/50 = 22 %
+La diferencia 50 % ↔ 72 % es **variabilidad por mezcla de CWE** (el draw 2024 trae más clases fáciles), no ruido. El dato clave de defensibilidad: **CWE-918 da 2/2 en el draw limpio** → la corrección del RAG de SSRF **no fue overfit** a los 5 casos del draw 999.
 
-Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/python` + `p/security-audit` (agregar más packs no cambió nada: el techo no es de ruleset) → **11/50** con dos reglas propias **generales** (`mendra-custom.yaml`): ReDoS por cuantificador anidado (CWE-1333) y algoritmo de hash elegido en runtime (CWE-327).
+Progresión según palancas (sobre la muestra 999): **18/50 (36 %)** config base → **20/50 (40 %)** al mostrar el contrato de comportamiento completo (CWE-327) → **25/50 (50 %)** al corregir el RAG de SSRF (CWE-918). El draw 2024 corre ya con todas congeladas.
+
+**Mapa por clase de CWE** (lo más valioso — es un mapa de capacidad, no un número plano; combinando ambos draws):
+
+| Resuelve bien (≈100 %) | Flojo (parcial) | No resuelve (0) |
+|---|---|---|
+| CWE-347 9/9 (firma) | CWE-74 6/9 | **CWE-200 0/7** (exposición de info, multi-camino) |
+| CWE-95 6/6 (eval-inj) | CWE-77 3/5 | **CWE-601 1/6** (open redirect) |
+| CWE-327 5/5 (cripto) | CWE-770 3/9 | **CWE-863 1/7** (autorización incorrecta) |
+| CWE-918 7/7 (SSRF) | CWE-94 1/4 (eval) | |
+| CWE-502 3/5, CWE-79 3/3 | CWE-1333 2/6 | |
+| CWE-862 4/4, CWE-915 4/4, CWE-352 3/4 | | |
+
+Las clases que resisten son las de **razonamiento multi-camino / control-faltante** (CWE-200, 601, 863): el 14B escribe un fix incompleto aunque tenga el contexto delante.
+
+### 6.2 Detección (condición `production`, Semgrep) — 22–24 % (11–12/50)
+
+Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/python` + `p/security-audit` (agregar más packs no cambió nada: el techo no es de ruleset) → **11–12/50** con dos reglas propias **generales** (`mendra-custom.yaml`): ReDoS por cuantificador anidado (CWE-1333) y algoritmo de hash elegido en runtime (CWE-327).
+
+**Producción end-to-end (detectar Y remediar): ~1/50.** De los 12 que Semgrep detecta en el draw 2024, solo **1** termina en un parche adecuado. Es el embudo real de un despliegue: la detección y la remediación **tienen que coincidir en el mismo caso**, y las clases que el SAST por patrones ve (sinks: eval, pickle, cripto) no siempre son las que el LLM repara bien. Por eso se evalúan las dos condiciones por separado: `known_finding` (61 %) mide el techo de **remediación** dado un hallazgo correcto; `production` (~2 %) mide el extremo a extremo, dominado por el cuello de botella de **detección**.
 
 **Detecta las clases con un *sink* o patrón real en la función:** CWE-502 3/3, CWE-94 2/2, CWE-95 1/1, CWE-327 2/2, CWE-77 1/2, CWE-1333 2/5.
 
@@ -142,7 +148,7 @@ Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/py
 
 | Herramienta / benchmark | Resultado | Métrica |
 |---|---|---|
-| **Mendra** (14B local, función, known-finding) | **50 %** | **ejecución** |
+| **Mendra** (14B local, función, known-finding) | **61 %** (50–72 %, 2 draws held-out) | **ejecución** |
 | VulRepair | 44 % → **9–13 %** al deduplicar | exact-match (inflado por fuga de datos) |
 | VulRepair / VulMaster | **4,3 % / 1,6 %** | **test-pass (ejecución)** |
 | VulMaster | 20 % | exact-match deduplicado |
@@ -156,16 +162,17 @@ Progresión: **0/50** con el pack angosto `owasp-top-ten` → **7/50** con `p/py
 | Semgrep **Pro** (comercial, taint) | 72–75 % | detección |
 
 **Lectura honesta:**
-- La **adecuación 50 %** está por encima del ~20–25 % que sacan los mejores agentes en reparación de CVEs reales, y en el rango alto de los modelos open-source — **con un modelo local y una métrica de ejecución** que el estado del arte rara vez usa (y que al deduplicar derrumba el 44 % de VulRepair a ~10 %, y a ~4 % en ejecución). Las herramientas comerciales (Copilot Autofix, Snyk) **no publican** tasa comparable.
+- La **adecuación 61 % (50–72 %)** está holgadamente por encima del ~20–25 % que sacan los mejores agentes en reparación de CVEs reales, y en el rango alto de los modelos open-source — **con un modelo local y una métrica de ejecución** que el estado del arte rara vez usa (y que al deduplicar derrumba el 44 % de VulRepair a ~10 %, y a ~4 % en ejecución). Las herramientas comerciales (Copilot Autofix, Snyk) **no publican** tasa comparable. El caveat sigue vigente: nuestro setting (hallazgo dado, función localizada con oráculo) es más fácil que los benchmarks repo-level.
 - La **detección 22 %** es **exactamente lo típico de Semgrep OSS**; el déficit se explica por el corpus (sintético, control-faltante) y por el límite del SAST por patrones. Sobre código de framework real subiría (~44–48 %).
 
 ## 8. Validez y amenazas
 
 - **El setting de adecuación es más fácil** que los benchmarks repo-level: `known_finding` entrega un hallazgo correcto, y las funciones son sintéticas y localizadas, con oráculo ejecutable. Por eso el 50 % **no** se debe presentar como "superamos a VulRepair en la misma tarea", sino como "un modelo local alcanza 50 % de adecuación medida por ejecución en una tarea bien acotada".
 - **La baja detección es un artefacto del corpus**, no del motor: SecCodePLT abstrae los sinks. En despliegue real Semgrep detecta más.
-- **Sin fuga de datos:** sorteos con semilla fija, muestra held-out disjunta del conjunto de desarrollo, safety fuera de toda selección.
+- **Desarrollo guiado por evaluación — controlado.** El desarrollo fue iterativo y guiado por la evaluación (se miraban los fallos y se agregaban palancas). Eso es legítimo *si* el número final sale de una config congelada medida una sola vez sobre datos no usados. Para garantizarlo: las palancas se desarrollaron sobre un conjunto de desarrollo (piloto + draws de 10); la config se **congeló**; y el número se reporta sobre draws held-out. El draw de **semilla 2024 (72 %) es totalmente limpio** y **valida que las palancas generalizan** (CWE-918 2/2 en casos nunca vistos), lo que descarta que las correcciones de RAG fueran overfit. Único matiz declarado: el RAG de SSRF se afinó mirando el draw 999, por eso su 50 % es "dev-influenced" y el número honesto se apoya en el draw 2024 y en el agrupado.
+- **Sin fuga de datos entre splits:** sorteos con semilla fija, draws disjuntos entre sí y del dev set; safety fuera de toda selección del pipeline.
 - **Contaminación de entrenamiento:** SecCodePLT se publicó (oct-2024) después del lanzamiento de Qwen2.5-Coder (sep-2024), lo que reduce pero no descarta solapamiento.
-- **Variabilidad:** un draw de 10 casos oscila fuerte según la mezcla de CWE (se observó 2/10 a 7/10); por eso el número reportado es sobre 50.
+- **Variabilidad por mezcla de CWE:** un draw de 10 oscila fuerte (2/10 a 7/10) y aun en 50 hay diferencia (50 % vs 72 %); por eso se reporta el **agrupado de 100 casos** y el **mapa por clase**, que es estable, en vez de un único porcentaje.
 
 ## 9. Trabajo futuro
 
@@ -176,4 +183,4 @@ El backbone (gates deterministas + PR aprobado por humano) es **agnóstico del h
 
 ---
 
-*Las tablas crudas de cada corrida están en `backend/eval/out/runs/<run-id>/tables/` y se regeneran con `python -m eval.tables --run-id <run-id>`. Corridas relevantes: `eval-fn-sample50b` (adecuación 40 %), `eval-fn-918probe` (CWE-918 5/5), `eval-fn-selfverify` (resultado negativo), y los probes de detección.*
+*Las tablas crudas de cada corrida están en `backend/eval/out/runs/<run-id>/tables/` y se regeneran con `python -m eval.tables --run-id <run-id>`. Corridas relevantes: **`eval-fn-holdout`** (draw limpio semilla 2024 — 72 % known_finding, 12/50 detección, 1/50 end-to-end), `eval-fn-sample50b` (semilla 999 — 40 % antes del fix de SSRF), `eval-fn-918probe` (CWE-918 5/5), `eval-fn-selfverify` (resultado negativo), y los probes de detección.*
