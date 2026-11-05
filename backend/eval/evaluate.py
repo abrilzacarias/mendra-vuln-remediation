@@ -508,7 +508,11 @@ def _best_of_n(finding: Finding, prompt_unit: str, bc: str, sc: str, original: s
 # completeness (every path to the sink secured) and preserved behavior, and may
 # return a corrected unit. General — no class-specific content. Adopted only if
 # it still compiles and preserves at least as much capability (safety stays blind).
-SELF_VERIFY = True
+# MEASURED NEUTRAL: 0/7 on the reasoning-bound failures (CWE-200/94) — the 14B
+# reasons superficially even when asked to self-review — so it is OFF by default
+# (it only adds an LLM call). Kept as a documented negative result / a lever that
+# a stronger model could switch on.
+SELF_VERIFY = False
 
 
 def _self_verify(finding: Finding, prompt_unit: str, bc: str, sc: str, patch: Patch,
