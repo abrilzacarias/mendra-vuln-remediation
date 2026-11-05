@@ -1,12 +1,15 @@
-"""eval._maybe_repair — the RF-VAL-01 deterministic repair retry. Pure, mocked:
-no container, no model, no real validation. Guards that only compile/scope
-feedback reaches the model and the safety oracle never does."""
+"""eval._maybe_repair — the RF-VAL-01 deterministic+runtime repair retry, and
+_surrounding_module. Pure, mocked: no container, no model, no real validation.
+Guards that only compile/scope/crash/capability feedback reaches the model and
+the safety oracle never does."""
 
 from pathlib import Path
 
 from app.models.finding import Finding, FindingEngine, FindingSeverity
 from app.remediation.llm import Patch
 from eval import evaluate as ev
+
+CASE = {"function_name": "f", "testcases": "testcases = {'capability': [], 'safety': []}"}
 
 
 class _Unit:
@@ -29,38 +32,71 @@ def _validation(compiles, error=None):
     return type("V", (), {"compiles": compiles, "error": error})()
 
 
-def test_no_repair_on_abstention():
-    assert ev._maybe_repair(_finding(), "u", "", "", _patch(can_fix=False, code=""),
-                            "orig", _Unit(), Path("x"), "t") is None
+def _tests(cap=(1, 1), safety=(1, 1), cap_results=None, error=None):
+    return {"error": error, "capability": {"passed": cap[0], "total": cap[1], "results": cap_results or []},
+            "safety": {"passed": safety[0], "total": safety[1], "results": []}}
 
 
-def test_no_repair_when_compiles_and_in_scope(monkeypatch):
+def _repair(finding=None, bc="", sc="", patch=None, case=None, python="py"):
+    return ev._maybe_repair(finding or _finding(), "u", bc, sc, patch or _patch(),
+                            "orig", _Unit(), Path("x"), case or CASE, python, "t")
+
+
+def _mock_clean(monkeypatch):
     monkeypatch.setattr(ev, "validate_patch", lambda *a, **k: _validation(True))
     monkeypatch.setattr(ev, "apply_patch", lambda *a, **k: "patched")
     monkeypatch.setattr(ev, "_diff_in_scope", lambda *a, **k: (True, []))
-    assert ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
+
+
+def test_no_repair_on_abstention():
+    assert _repair(patch=_patch(can_fix=False, code="")) is None
+
+
+def test_no_repair_when_compiles_in_scope_and_tests_pass(monkeypatch):
+    _mock_clean(monkeypatch)
+    monkeypatch.setattr(ev, "run_module_tests", lambda *a, **k: _tests(cap=(2, 2)))
+    assert _repair() is None
 
 
 def test_retries_on_compile_failure_without_leaking_safety(monkeypatch):
     monkeypatch.setattr(ev, "validate_patch", lambda *a, **k: _validation(False, "'(' was never closed"))
     captured = {}
-
-    def fake_propose(finding, unit, **kw):
-        captured.update(kw)
-        return _patch(code="def f():\n    return 2\n")
-
-    monkeypatch.setattr(ev, "propose_patch", fake_propose)
-    out = ev._maybe_repair(_finding(), "u", "BEHAVIOR", "", _patch(), "orig", _Unit(), Path("x"), "t")
+    monkeypatch.setattr(ev, "propose_patch",
+                        lambda finding, unit, **kw: (captured.update(kw), _patch(code="def f():\n    return 2\n"))[1])
+    out = _repair(bc="BEHAVIOR")
     assert out is not None and out.fixed_code.endswith("return 2\n")
     assert "'(' was never closed" in captured["repair_feedback"]
     assert "safety" not in captured["repair_feedback"].lower()
     assert captured["behavior_context"] == "BEHAVIOR"
 
 
+def test_retries_on_runtime_crash_with_the_exception(monkeypatch):
+    _mock_clean(monkeypatch)
+    crash = [{"index": 0, "passed": False, "reason": "raised NameError: name 'ipaddress' is not defined"}]
+    monkeypatch.setattr(ev, "run_module_tests", lambda *a, **k: _tests(cap=(0, 1), cap_results=crash))
+    captured = {}
+    monkeypatch.setattr(ev, "propose_patch",
+                        lambda finding, unit, **kw: (captured.update(kw), _patch())[1])
+    out = _repair()
+    assert out is not None
+    assert "ipaddress" in captured["repair_feedback"]
+    assert "safety" not in captured["repair_feedback"].lower()
+
+
+def test_safety_only_failure_does_not_trigger_repair(monkeypatch):
+    # capability all-pass, safety failing: the loop must NOT fire (safety is held
+    # out — it can neither repair on it nor leak it to the model).
+    _mock_clean(monkeypatch)
+    monkeypatch.setattr(ev, "run_module_tests", lambda *a, **k: _tests(cap=(2, 2), safety=(0, 4)))
+    called = {"n": 0}
+    monkeypatch.setattr(ev, "propose_patch", lambda *a, **k: called.__setitem__("n", called["n"] + 1))
+    assert _repair() is None and called["n"] == 0
+
+
 def test_retry_abstention_yields_none(monkeypatch):
     monkeypatch.setattr(ev, "validate_patch", lambda *a, **k: _validation(False, "boom"))
     monkeypatch.setattr(ev, "propose_patch", lambda *a, **k: _patch(can_fix=False, code=""))
-    assert ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t") is None
+    assert _repair() is None
 
 
 def test_out_of_scope_triggers_repair(monkeypatch):
@@ -70,7 +106,7 @@ def test_out_of_scope_triggers_repair(monkeypatch):
     captured = {}
     monkeypatch.setattr(ev, "propose_patch",
                         lambda finding, unit, **kw: (captured.update(kw), _patch())[1])
-    out = ev._maybe_repair(_finding(), "u", "", "", _patch(), "orig", _Unit(), Path("x"), "t")
+    out = _repair()
     assert out is not None and "out-of-scope" in captured["repair_feedback"]
 
 
