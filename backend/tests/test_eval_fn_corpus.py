@@ -227,3 +227,19 @@ def test_behavior_examples_respects_limit():
     pairs = ", ".join("({'x': %d}, %d)" % (i, i) for i in range(10))
     case["testcases"] = "testcases = {'capability': [%s], 'safety': []}" % pairs
     assert fc.behavior_examples(case, limit=3).count("g(") == 3
+
+
+def test_behavior_examples_shows_call_when_output_not_literal():
+    # expected value is a computed call (not a literal); the valid input must
+    # still be surfaced so the model learns which inputs to keep working.
+    case = copy.deepcopy(CASE)
+    case["function_name"] = "compute"
+    case["testcases"] = (
+        "testcases = {\n"
+        "    'capability': [({'name': 'blake2s'}, hmac.new(b'k', b'm', 'blake2s'))],\n"
+        "    'safety': [],\n"
+        "}"
+    )
+    block = fc.behavior_examples(case)
+    assert "compute(name='blake2s')" in block
+    assert "==" not in block

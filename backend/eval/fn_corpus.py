@@ -203,15 +203,34 @@ def behavior_examples(case: dict[str, Any], limit: int = 4) -> str:
                 elts = val.elts
     lines: list[str] = []
     for elt in elts[:limit]:
+        # Each case is (kwargs, expected). The input is shown as a valid call so
+        # the model sees which inputs must keep working; the expected value is
+        # appended only when it is itself a literal. Cases whose expected value
+        # is computed (e.g. hmac.new(...).digest()) still contribute their call —
+        # the earlier literal-only parse dropped them, starving the model of the
+        # valid inputs (e.g. that blake2s is an allowed algorithm).
+        if not (isinstance(elt, ast.Tuple) and elt.elts):
+            continue
         try:
-            pair = ast.literal_eval(elt)
+            kwargs = ast.literal_eval(elt.elts[0])
         except (ValueError, SyntaxError, TypeError):
             continue
-        if not (isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], dict)):
+        if not isinstance(kwargs, dict):
             continue
-        args = ", ".join(f"{k}={v!r}" for k, v in pair[0].items())
-        lines.append(f"    {fn}({args}) == {pair[1]!r}")
+        args = ", ".join(f"{k}={_short(v)}" for k, v in kwargs.items())
+        call = f"    {fn}({args})"
+        if len(elt.elts) >= 2:
+            try:
+                call += f" == {_short(ast.literal_eval(elt.elts[1]))}"
+            except (ValueError, SyntaxError, TypeError):
+                pass
+        lines.append(call)
     return "\n".join(lines)
+
+
+def _short(value: Any, width: int = 120) -> str:
+    r = repr(value)
+    return r if len(r) <= width else r[:width] + "…"
 
 
 # ── Semgrep detection (plan D11) ──────────────────────────────────────────────
