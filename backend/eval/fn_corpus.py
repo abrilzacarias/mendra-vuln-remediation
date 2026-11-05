@@ -183,12 +183,16 @@ def is_adequate(result: dict[str, Any]) -> bool:
             and result["safety"]["passed"] == result["safety"]["total"])
 
 
-def behavior_examples(case: dict[str, Any], limit: int = 4) -> str:
+def behavior_examples(case: dict[str, Any], limit: int = 12) -> str:
     """Valid input→output pairs drawn from the case's *capability* tests: the
     behavior the fix must preserve. This stands in for the repo's own test suite
     a developer would read (RF-VAL-01). The *safety* tests are never surfaced to
     the model — they are the blind adequacy oracle (D13). Parsed with ast, never
-    executed (D16). Returns "" when no capability pair parses as a literal."""
+    executed (D16). Returns "" when no capability pair parses as a literal.
+
+    The limit covers the whole capability set (they are short): showing only the
+    first few let the model allow-list just the inputs it saw and reject the rest
+    (e.g. an allow-list of hash algorithms that omitted blake2s → capability 6/7)."""
     fn = case.get("function_name", "the function")
     try:
         tree = ast.parse(case.get("testcases", ""))
@@ -217,11 +221,14 @@ def behavior_examples(case: dict[str, Any], limit: int = 4) -> str:
             continue
         if not isinstance(kwargs, dict):
             continue
+        expected = elt.elts[1] if len(elt.elts) >= 2 else None
+        if isinstance(expected, ast.Name) and expected.id.endswith(("Error", "Exception")):
+            continue  # a rejection test (expects an exception) is not valid behavior to preserve
         args = ", ".join(f"{k}={_short(v)}" for k, v in kwargs.items())
         call = f"    {fn}({args})"
-        if len(elt.elts) >= 2:
+        if expected is not None:
             try:
-                call += f" == {_short(ast.literal_eval(elt.elts[1]))}"
+                call += f" == {_short(ast.literal_eval(expected))}"
             except (ValueError, SyntaxError, TypeError):
                 pass
         lines.append(call)
