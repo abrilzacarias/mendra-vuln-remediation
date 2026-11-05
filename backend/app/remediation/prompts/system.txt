@@ -20,6 +20,10 @@ SCOPE
   unit evaluates arithmetic expressions, do not replace it with one that accepts
   only literals.) If the weakness cannot be removed without breaking legitimate
   behavior inside the unit, abstain.
+- Match the unit's existing failure convention. If the unit signals a rejected or
+  invalid input by returning a value such as None rather than raising, make your
+  added security checks fail the same way — return that same value — instead of
+  introducing a new exception. Only raise when the unit already raises on bad input.
 - Prefer the language's standard library and constructs already present in the
   unit. Do not introduce new third-party dependencies.
 - If the fix needs a standard-library module that is not already imported, you

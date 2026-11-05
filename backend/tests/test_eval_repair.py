@@ -142,3 +142,19 @@ def test_surrounding_module_empty_when_only_imports():
         end_line = 4
 
     assert ev._surrounding_module(original, U()) == ""
+
+
+def test_ensure_stdlib_imports_adds_used_but_missing_root():
+    out = ev._ensure_stdlib_imports("def f(h):\n    return ipaddress.ip_address(h)\n")
+    assert out.startswith("import ipaddress\n") and "return ipaddress.ip_address(h)" in out
+
+
+def test_ensure_stdlib_imports_noop_when_already_imported():
+    code = "import ipaddress\ndef f(h):\n    return ipaddress.ip_address(h)\n"
+    assert ev._ensure_stdlib_imports(code) == code
+
+
+def test_ensure_stdlib_imports_ignores_bare_names_and_third_party():
+    # urlparse is a bare name (already imported elsewhere), requests is third-party
+    code = "def f(u):\n    return urlparse(requests.get(u))\n"
+    assert ev._ensure_stdlib_imports(code) == code

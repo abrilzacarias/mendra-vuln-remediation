@@ -332,6 +332,42 @@ def _inadequacy_cause(result: dict[str, Any]) -> str:
     return "tests fail after the patch: " + ", ".join(failed)
 
 
+# The stdlib roots the system prompt lets a patch import; the splicer adds any
+# the patched code references but forgot to import (the 14B writes e.g.
+# ipaddress.ip_address(...) but omits `import ipaddress`). Only these roots, so
+# the step can never pull in a third-party or unexpected module. `urllib` is left
+# out on purpose: it needs an explicit submodule (`import urllib.parse`), which a
+# bare `import urllib` would not satisfy.
+_STDLIB_IMPORT_ROOTS = (
+    "os", "secrets", "hashlib", "hmac", "html", "shlex", "subprocess",
+    "re", "base64", "json", "pathlib", "typing", "socket", "ipaddress", "ast",
+)
+
+
+def _ensure_stdlib_imports(code: str) -> str:
+    """Prepend `import <root>` for any allowed stdlib root the code references via
+    `root.<attr>` but does not import. Deterministic splicer step (RF-SAST-02): a
+    patch whose logic is correct must not be discarded for a missing stdlib import
+    the system prompt already permits."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    imported: set[str] = set()
+    used: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imported.add(node.module.split(".")[0])
+            imported.update(a.asname or a.name for a in node.names)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            used.add(node.value.id)
+    missing = [r for r in _STDLIB_IMPORT_ROOTS if r in used and r not in imported]
+    return "".join(f"import {r}\n" for r in missing) + code if missing else code
+
+
 def _surrounding_module(original: str, unit: Any) -> str:
     """The module's top-level DEFINITIONS around the target unit (classes, data,
     helper functions — the ALLOWED_* tables and data classes a fix needs), as
@@ -415,7 +451,10 @@ def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, sur
     retry = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
                           behavior_context=behavior_context, surrounding_context=surrounding_context,
                           repair_feedback=feedback, run_id=f"{tag}|repair")
-    return retry if retry.can_fix else None
+    if not retry.can_fix:
+        return None
+    retry.fixed_code = _ensure_stdlib_imports(retry.fixed_code)
+    return retry
 
 
 def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
@@ -483,6 +522,8 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
     with _llm_capture() as sent:
         patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
                               behavior_context=bc, surrounding_context=sc, run_id=tag)
+        if patch.can_fix:
+            patch.fixed_code = _ensure_stdlib_imports(patch.fixed_code)
         repaired = _maybe_repair(finding, prompt_unit, bc, sc, patch, original, unit, root, case, python, tag)
         if repaired is not None:
             patch = repaired
