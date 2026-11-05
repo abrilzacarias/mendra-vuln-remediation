@@ -367,9 +367,14 @@ def inference_options(options_override: dict | None = None) -> dict:
 # was missing a required key (e.g. "fixed_code"), which _parse_response can only
 # treat as MALFORMED — a lost case, not an honest abstention. The grammar forces
 # all seven keys with the right types; content is still the model's own.
+# `analysis` is first so the grammar makes the model reason before it writes
+# fixed_code (greedy 7B/14B patches fail by acting without thinking — masking one
+# path, forgetting an else:raise). It is not in _REQUIRED_KEYS; _parse_response
+# ignores it. The other seven keys are the RF-LLM-01 contract.
 _RESPONSE_FORMAT: dict[str, Any] = {
     "type": "object",
     "properties": {
+        "analysis": {"type": "string"},
         "can_fix": {"type": "boolean"},
         "cwe": {"type": "string"},
         "explanation": {"type": "string"},
@@ -379,7 +384,7 @@ _RESPONSE_FORMAT: dict[str, Any] = {
         "residual_risk": {"type": "string"},
     },
     "required": [
-        "can_fix", "cwe", "explanation", "fixed_code",
+        "analysis", "can_fix", "cwe", "explanation", "fixed_code",
         "change_summary", "confidence", "residual_risk",
     ],
 }

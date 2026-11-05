@@ -163,7 +163,7 @@ def test_propose_patch_happy_path(mock_post):
     # format is a JSON schema that pins the seven output keys (not bare "json").
     assert sent["format"]["type"] == "object"
     assert set(sent["format"]["required"]) == {
-        "can_fix", "cwe", "explanation", "fixed_code",
+        "analysis", "can_fix", "cwe", "explanation", "fixed_code",
         "change_summary", "confidence", "residual_risk",
     }
     assert sent["options"]["temperature"] == 0

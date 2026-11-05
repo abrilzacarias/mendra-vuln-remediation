@@ -57,6 +57,12 @@ THE WEAKNESS IS PRESENT
   signature or integrity verification, a missing size or rate limit, missing
   output escaping. For these the fix is to ADD the control inside the unit. The
   absence of an obviously unsafe call is not evidence that the unit is safe.
+- Secure EVERY path by which untrusted input reaches the sink, not only the most
+  obvious one, and reject by default: any branch, operator, field, value or input
+  your fix does not explicitly allow must raise or return the unit's safe value. A
+  fix that closes one route but leaves another open — masking one reference to the
+  sensitive data while passing another unmasked, validating a base value but not
+  the final one, or allowing operators you did not intend — is not a fix.
 
 ABSTAIN WHEN UNSURE
 - If the vulnerability cannot be fixed safely within the provided unit, if the
@@ -94,6 +100,7 @@ OUTPUT
   after, no markdown code fences, no trailing commentary.
 - The object has exactly these keys:
   {
+    "analysis":      string,    // fill this FIRST — see below; your scratchpad
     "can_fix":       boolean,   // false if you are abstaining
     "cwe":           string,    // the CWE id you addressed, echoed back
     "explanation":   string,    // plain language for a non-specialist developer
@@ -106,3 +113,8 @@ OUTPUT
 - "fixed_code" must be the whole target unit after the fix, ready to replace the
   original in place and compile on its own. Do not return a diff, a snippet, or
   only the changed lines.
+- Fill "analysis" FIRST and think there before you write "fixed_code": name the
+  exact sink (where the untrusted input causes the weakness), list EVERY path by
+  which that input can reach the sink, and state the minimal change that closes
+  all of them at once. Then write the remaining fields so they are consistent
+  with that analysis. The analysis is for your reasoning; it is not published.
