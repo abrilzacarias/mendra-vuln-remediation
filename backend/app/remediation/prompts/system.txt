@@ -30,6 +30,12 @@ SCOPE
   ipaddress, ast. For JS/TS:
   crypto, path, url, querystring. Any other import is rejected by the scope
   gate and the patch gets discarded.
+- Keep the fix self-contained and free of new side effects: do not add network
+  calls, DNS or hostname resolution, filesystem or database access, or any I/O
+  the unit did not already perform. Validate against values and allow-lists
+  already present in the unit or the surrounding module (for example, compare a
+  URL's hostname directly against an allow-list instead of resolving it to an
+  IP). The patched unit must run correctly offline.
 - Keep the same language, the same base indentation and the surrounding style.
 
 THE WEAKNESS IS PRESENT

@@ -32,6 +32,7 @@ recorded three times, marked `deterministic` (D9).
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import shutil
 import sys
@@ -332,13 +333,21 @@ def _inadequacy_cause(result: dict[str, Any]) -> str:
 
 
 def _surrounding_module(original: str, unit: Any) -> str:
-    """The module code around the target unit (everything outside its line span),
-    handed to the model as read-only reference (RF-SAST-02) so it can see the
-    definitions, helpers and allow-lists the fix must use — a function-only view
-    hid the ALLOWED_* tables and data classes these fixes depend on. Empty when
-    the unit is the whole module."""
+    """The module's top-level DEFINITIONS around the target unit (classes, data,
+    helper functions — the ALLOWED_* tables and data classes a fix needs), as
+    read-only reference (RF-SAST-02). The unit itself and bare imports are
+    dropped: a function-only view hid these definitions, but echoing imports back
+    only perturbs the greedy decoder on units that do not need them (CWE-327
+    regressed that way). Empty when nothing but imports surrounds the unit."""
+    drop = set(range(unit.start_line, unit.end_line + 1))
+    try:
+        for node in ast.parse(original).body:
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                drop.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    except SyntaxError:
+        pass
     lines = original.splitlines(keepends=True)
-    return "".join(lines[:unit.start_line - 1] + lines[unit.end_line:]).strip()
+    return "".join(ln for i, ln in enumerate(lines, start=1) if i not in drop).strip()
 
 
 def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, surrounding_context: str,

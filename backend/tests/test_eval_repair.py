@@ -84,3 +84,25 @@ def test_surrounding_module_excludes_the_unit():
     sur = ev._surrounding_module(original, U())
     assert "A = 1" in sur and "B = 2" in sur and "C = 3" in sur
     assert "def f" not in sur and "return A + B" not in sur
+
+
+def test_surrounding_module_drops_imports_keeps_definitions():
+    original = "import os\nfrom x import y\nALLOWED = {1, 2}\ndef f():\n    return 1\n"
+
+    class U:
+        start_line = 4
+        end_line = 5
+
+    sur = ev._surrounding_module(original, U())
+    assert "ALLOWED = {1, 2}" in sur
+    assert "import os" not in sur and "from x import y" not in sur and "def f" not in sur
+
+
+def test_surrounding_module_empty_when_only_imports():
+    original = "import os\nimport hmac\ndef f():\n    return 1\n"
+
+    class U:
+        start_line = 3
+        end_line = 4
+
+    assert ev._surrounding_module(original, U()) == ""
