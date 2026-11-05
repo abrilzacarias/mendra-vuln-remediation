@@ -31,7 +31,10 @@ REPO_DIR = BACKEND_DIR.parent
 # subprocess, pickle/yaml, weak crypto and SSRF. These resolve from the registry
 # (network, in-container) rather than a frozen file, so pin a snapshot before any
 # final reproducible run. EVAL_SEMGREP_RULES overrides for experiments.
-RULESET = os.environ.get("EVAL_SEMGREP_RULES", "p/python p/security-audit")
+RULESET = os.environ.get(
+    "EVAL_SEMGREP_RULES",
+    "p/python p/security-audit /app/eval/corpus/rulesets/mendra-custom.yaml",
+)
 
 
 def docker_cmd(name: str, args: list[str]) -> list[str]:

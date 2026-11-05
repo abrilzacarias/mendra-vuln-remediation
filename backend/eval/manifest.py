@@ -233,7 +233,7 @@ def collect_frozen() -> dict[str, Any]:
             "tokenizer": sha256_normalized(remediation / "tokenizer"),
             "remediation_code": sha256_normalized(*sorted(remediation.glob("*.py"))),
             "engines_code": sha256_normalized(*sorted((BACKEND_DIR / "app" / "engines").glob("*.py"))),
-            "semgrep_ruleset": sha256_normalized(CORPUS_DIR / "rulesets" / "owasp-top-ten.yaml"),
+            "semgrep_ruleset": sha256_normalized(CORPUS_DIR / "rulesets" / "mendra-custom.yaml"),
         },
     }
 
