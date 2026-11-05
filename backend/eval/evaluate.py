@@ -504,6 +504,38 @@ def _best_of_n(finding: Finding, prompt_unit: str, bc: str, sc: str, original: s
     return best
 
 
+# A single general self-critique round: the model reviews its own patch for
+# completeness (every path to the sink secured) and preserved behavior, and may
+# return a corrected unit. General — no class-specific content. Adopted only if
+# it still compiles and preserves at least as much capability (safety stays blind).
+SELF_VERIFY = True
+
+
+def _self_verify(finding: Finding, prompt_unit: str, bc: str, sc: str, patch: Patch,
+                 original: str, unit: Any, root: Path, case: dict[str, Any], python: str, tag: str) -> Patch:
+    if not (patch.can_fix and patch.fixed_code.strip()):
+        return patch
+    review = (
+        "Before this fix is accepted, review it critically for COMPLETENESS:\n"
+        "1. Can the untrusted input still reach the weakness through ANY path your change did not "
+        "cover — another variable, field, branch, operator or value passed to the same sink? Secure "
+        "every path, not just the obvious one.\n"
+        "2. Does your change keep EVERY valid input working exactly as before?\n"
+        "If the fix is already complete and correct on both counts, return it unchanged. Otherwise "
+        "return a corrected COMPLETE target unit. The fix under review:\n"
+        f"```\n{patch.fixed_code}\n```"
+    )
+    reviewed = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
+                             behavior_context=bc, surrounding_context=sc, repair_feedback=review,
+                             run_id=f"{tag}|verify")
+    if not reviewed.can_fix:
+        return patch
+    reviewed.fixed_code = _ensure_stdlib_imports(reviewed.fixed_code)
+    better = _candidate_score(finding, reviewed, original, unit, root, case, python)[:3]
+    current = _candidate_score(finding, patch, original, unit, root, case, python)[:3]
+    return reviewed if better >= current else patch
+
+
 def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
                 rep: int = 1) -> dict[str, Any]:
     prepare_fn(case)
@@ -571,6 +603,8 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
         repaired = _maybe_repair(finding, prompt_unit, bc, sc, patch, original, unit, root, case, python, tag)
         if repaired is not None:
             patch = repaired
+        if SELF_VERIFY and patch.can_fix:
+            patch = _self_verify(finding, prompt_unit, bc, sc, patch, original, unit, root, case, python, tag)
     clock.lap("remediation")
     record["sampled"], record["repaired"] = BEST_OF_N, repaired is not None
     patch.telemetry["unit_kind"] = unit.kind
