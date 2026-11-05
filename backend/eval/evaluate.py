@@ -460,9 +460,9 @@ def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, sur
 # Best-of-N (plan #3): the greedy temp=0 candidate plus a few sampled ones; keep
 # the best by a RF-VAL-01 ranking that never reads safety. Raises the rate when
 # the model is sometimes right and sometimes wrong on a case.
-BEST_OF_N = 5
-_SAMPLE_SEEDS = (11, 23, 37, 53, 71)
-_SAMPLE_OPTS = {"temperature": 0.8, "top_p": 0.95}
+BEST_OF_N = 3
+_SAMPLE_SEEDS = (11, 23, 37)
+_SAMPLE_OPTS = {"temperature": 0.6, "top_p": 0.95}
 
 
 def _candidate_score(finding: Finding, patch: Patch, original: str, unit: Any,
