@@ -49,7 +49,7 @@ from app.remediation.context import ContextTooLarge, apply_patch, extract_target
 from app.remediation.decision import Decision, DecisionResult, decide
 from app.remediation.few_shot import few_shot_block
 from app.remediation.gate import filter_findings
-from app.remediation.llm import measure_prompt, propose_patch
+from app.remediation.llm import Patch, measure_prompt, propose_patch
 from app.remediation.redact import redact_secrets_for_llm
 from app.remediation.regression import RegressionResult, _diff_in_scope, check_regression
 from app.remediation.sca_bumper import _find_dep_line, propose_sca_bump
@@ -331,6 +331,43 @@ def _inadequacy_cause(result: dict[str, Any]) -> str:
     return "tests fail after the patch: " + ", ".join(failed)
 
 
+def _maybe_repair(finding: Finding, prompt_unit: str, behavior_context: str, patch: Patch,
+                  original: str, unit: Any, root: Path, tag: str) -> Patch | None:
+    """RF-VAL-01 repair loop: if a can_fix patch fails a *deterministic* gate — it
+    does not compile, cannot be applied, or changes lines outside the unit
+    (GATE-02 scope) — hand that error back for a single retry. Only compile/scope
+    feedback reaches the model; the safety oracle never does, so adequacy stays a
+    blind measure. Returns the retried patch, or None when nothing was repaired or
+    the retry abstained."""
+    if not patch.can_fix or not patch.fixed_code.strip():
+        return None
+    val = validate_patch(finding, patch.fixed_code, root,
+                         unit_start_line=unit.start_line, unit_end_line=unit.end_line)
+    if val.compiles is False:
+        problem = f"the patched code does not compile: {val.error}"
+    else:
+        try:
+            patched = apply_patch(original, patch.fixed_code, unit.start_line, unit.end_line)
+        except Exception as exc:
+            problem = f"the patch could not be applied in place: {exc}"
+        else:
+            in_scope, oos = _diff_in_scope(original, patched, unit.start_line, unit.end_line, language="python")
+            if in_scope:
+                return None
+            problem = f"the change modified code outside the target unit (out-of-scope: {oos})"
+    feedback = (
+        "Your previous attempt was rejected by an automated check and was NOT applied.\n"
+        f"Problem: {problem}\n"
+        "This is exactly what you returned as fixed_code:\n"
+        f"```\n{patch.fixed_code}\n```\n"
+        "Return a corrected, COMPLETE target unit that fixes the same vulnerability, compiles "
+        "on its own, and changes only lines inside the unit. Do not repeat the error."
+    )
+    retry = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
+                          behavior_context=behavior_context, repair_feedback=feedback, run_id=f"{tag}|repair")
+    return retry if retry.can_fix else None
+
+
 def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[str, Any],
                 rep: int = 1) -> dict[str, Any]:
     prepare_fn(case)
@@ -390,11 +427,16 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
                       "lines": unit.end_line - unit.start_line + 1}
 
     prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
+    bc = behavior_examples(case)
+    tag = f"{run_id}|{case['id']}|{condition}|r{rep}"
     with _llm_capture() as sent:
         patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
-                              behavior_context=behavior_examples(case),
-                              run_id=f"{run_id}|{case['id']}|{condition}|r{rep}")
+                              behavior_context=bc, run_id=tag)
+        repaired = _maybe_repair(finding, prompt_unit, bc, patch, original, unit, root, tag)
+        if repaired is not None:
+            patch = repaired
     clock.lap("remediation")
+    record["repaired"] = repaired is not None
     patch.telemetry["unit_kind"] = unit.kind
     record["llm_called"] = "system" in sent
     record["telemetry"] = patch.telemetry

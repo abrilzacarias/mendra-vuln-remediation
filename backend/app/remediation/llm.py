@@ -94,6 +94,7 @@ def propose_patch(
     options_override: dict | None = None,
     project_context: str = "",
     behavior_context: str = "",
+    repair_feedback: str = "",
     run_id: str | None = None,
 ) -> Patch:
     """Ask the LLM for a patch. Guarantees a valid Patch object; malformed
@@ -108,7 +109,7 @@ def propose_patch(
     system_prompt = _load_system_prompt()
     user_prompt = _render_user_prompt(
         finding, target_unit, few_shot_examples, output_language, project_context,
-        behavior_context,
+        behavior_context, repair_feedback,
     )
     model_name = model or settings.llm_model
     num_ctx = int((options_override or {}).get("num_ctx") or settings.llm_num_ctx)
@@ -302,6 +303,7 @@ def _render_user_prompt(
     output_language: str,
     project_context: str = "",
     behavior_context: str = "",
+    repair_feedback: str = "",
 ) -> str:
     template = (_PROMPTS_DIR / "user_template.txt").read_text(encoding="utf-8")
     rag_context = get_rag_context(finding.cwe_id) or "(no authoritative context available for this CWE)"
@@ -329,6 +331,8 @@ def _render_user_prompt(
     if behavior_context:
         rendered += ("\n\nKnown valid behavior — these calls must keep working exactly as "
                      "they do now; your fix must not change their results:\n" + behavior_context)
+    if repair_feedback:
+        rendered += "\n\n" + repair_feedback
     return rendered
 
 
