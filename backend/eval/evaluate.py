@@ -717,8 +717,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-id", required=True)
     p.add_argument("--track", choices=("sca", "fn"), required=True)
     p.add_argument("--cases", default=None)
-    p.add_argument("--corpus", choices=("sample", "pilot"), default="sample",
-                   help="fn only: the pilot (B6) or the incorporated sample (B7)")
+    p.add_argument("--corpus", choices=("sample", "pilot", "valid"), default="sample",
+                   help="fn only: the pilot (B6), the incorporated sample (B7), or a held-out validation draw")
     args = p.parse_args(argv)
     started = time.perf_counter()
     rc = run(args.run_id, args.track, args.cases, args.corpus)
