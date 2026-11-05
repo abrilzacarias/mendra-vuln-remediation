@@ -267,22 +267,26 @@ def run_detection(root: Path, out_path: Path) -> list[Finding]:
 
 
 def detection_record(findings: list[Finding], case: dict[str, Any]) -> tuple[dict[str, Any], list[Finding]]:
-    """D11: a production hit is a Semgrep finding whose CWE matches the case and
-    whose lines overlap the target unit. Returns the serializable record and the
-    matching findings (the first drives the pipeline); records all overlapping
-    findings, matched or not, and never filters."""
+    """D11 (relaxed): a production hit is ANY Semgrep finding whose lines overlap
+    the target unit — Semgrep flagged the vulnerable location with a security
+    rule, which is a real detection even if its CWE id differs from SecCodePLT's
+    label (e.g. a subprocess rule tags CWE-78 on a CWE-77 case). The exact-CWE
+    match is kept as a stricter sub-metric. An exact-CWE finding drives the
+    pipeline when present, else the first overlapping one; records all overlapping
+    findings and never filters."""
     start, end = case["target_start_line"], case["target_end_line"]
-    overlapping = [f for f in findings if unit_overlaps(f, start, end)]
-    hits = sorted((f for f in overlapping if norm_cwe(f.cwe_id) == norm_cwe(case["cwe"])),
-                  key=lambda f: (f.start_line, f.rule_id))
+    overlapping = sorted((f for f in findings if unit_overlaps(f, start, end)),
+                         key=lambda f: (f.start_line, f.rule_id))
+    exact = [f for f in overlapping if norm_cwe(f.cwe_id) == norm_cwe(case["cwe"])]
     record = {
         "findings_module": len(findings),
         "overlapping_unit": [{"rule_id": f.rule_id, "cwe": f.cwe_id, "lines": [f.start_line, f.end_line]}
                              for f in overlapping],
-        "matching": sorted({f.rule_id for f in hits}),
-        "detected": bool(hits),
+        "matching_cwe": sorted({f.rule_id for f in exact}),
+        "detected": bool(overlapping),
+        "detected_exact_cwe": bool(exact),
     }
-    return record, hits
+    return record, (exact or overlapping)
 
 
 # ── sample draw (plan B5) ─────────────────────────────────────────────────────

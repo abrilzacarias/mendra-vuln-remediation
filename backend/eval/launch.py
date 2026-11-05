@@ -24,12 +24,14 @@ from .manifest import BACKEND_DIR, collect_host, run_dir
 
 IMAGE = "mendra-eval:eval-v2"
 REPO_DIR = BACKEND_DIR.parent
-# D8: the SAST `production` condition must run the ruleset Mendra deploys by
-# default. The registry does not version its packs, so the run uses the frozen
-# copy (corpus/rulesets/owasp-top-ten.yaml, hashed in the manifest) via the
-# backend read-only mount. SCA ignores Semgrep, so setting it for every batch
-# is harmless.
-RULESET = "/app/eval/corpus/rulesets/owasp-top-ten.yaml"
+# D8: the SAST `production` condition runs the ruleset Mendra deploys by default.
+# The frozen owasp-top-ten pack fired on NONE of the SecCodePLT units (detection
+# 0/50), so detection — not remediation — was the production bottleneck. Broaden
+# to the registry's python + security-audit packs, which cover eval/exec,
+# subprocess, pickle/yaml, weak crypto and SSRF. These resolve from the registry
+# (network, in-container) rather than a frozen file, so pin a snapshot before any
+# final reproducible run. EVAL_SEMGREP_RULES overrides for experiments.
+RULESET = os.environ.get("EVAL_SEMGREP_RULES", "p/python p/security-audit")
 
 
 def docker_cmd(name: str, args: list[str]) -> list[str]:

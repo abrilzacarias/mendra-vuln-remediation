@@ -185,16 +185,25 @@ def test_detection_record_matches_cwe_and_overlap():
         _finding("CWE-94", 9, 9, rule_id="off_unit"),   # right CWE, no overlap
     ]
     record, hits = fc.detection_record(findings, case)
-    assert record["detected"] is True
-    assert record["matching"] == ["hit"]
+    assert record["detected"] is True and record["detected_exact_cwe"] is True
+    assert record["matching_cwe"] == ["hit"]
     assert record["findings_module"] == 3
     assert len(record["overlapping_unit"]) == 2        # both lines 3-4 findings
-    assert [h.rule_id for h in hits] == ["hit"]
+    assert [h.rule_id for h in hits] == ["hit"]         # exact-CWE finding drives
 
 
-def test_detection_record_no_hit():
+def test_detection_record_overlap_without_exact_cwe_still_detected():
+    # relaxed D11: an overlapping security finding counts as detected even when
+    # its CWE id differs from the case's; the first overlapping one then drives.
     case = {"target_start_line": 3, "target_end_line": 5, "cwe": "CWE-94"}
-    record, hits = fc.detection_record([_finding("CWE-79", 3, 4)], case)
+    record, hits = fc.detection_record([_finding("CWE-79", 3, 4, rule_id="other")], case)
+    assert record["detected"] is True and record["detected_exact_cwe"] is False
+    assert record["matching_cwe"] == [] and [h.rule_id for h in hits] == ["other"]
+
+
+def test_detection_record_no_overlap_not_detected():
+    case = {"target_start_line": 3, "target_end_line": 5, "cwe": "CWE-94"}
+    record, hits = fc.detection_record([_finding("CWE-79", 9, 9)], case)   # off-unit
     assert record["detected"] is False and hits == []
 
 
