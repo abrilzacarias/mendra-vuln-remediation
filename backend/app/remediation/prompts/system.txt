@@ -32,6 +32,17 @@ SCOPE
   gate and the patch gets discarded.
 - Keep the same language, the same base indentation and the surrounding style.
 
+THE WEAKNESS IS PRESENT
+- A security analysis already flagged this CWE in this unit. Treat it as a real
+  weakness to fix, not a claim to re-argue. Do not answer that the code is safe
+  or that no fix is required unless you can state the concrete reason the flagged
+  pattern cannot occur here.
+- Many weaknesses are a MISSING control, not a visibly dangerous line: missing
+  authorization or ownership check, missing input or URL validation, missing
+  signature or integrity verification, a missing size or rate limit, missing
+  output escaping. For these the fix is to ADD the control inside the unit. The
+  absence of an obviously unsafe call is not evidence that the unit is safe.
+
 ABSTAIN WHEN UNSURE
 - If the vulnerability cannot be fixed safely within the provided unit, if the
   fix would require changes outside it, or if you are not confident the change

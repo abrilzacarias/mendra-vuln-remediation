@@ -12,6 +12,7 @@ network-isolated in the container (D16), never here and never in this module.
 
 from __future__ import annotations
 
+import ast
 import json
 import random
 import re
@@ -180,6 +181,37 @@ def is_adequate(result: dict[str, Any]) -> bool:
     return (not result.get("error")
             and result["capability"]["passed"] == result["capability"]["total"]
             and result["safety"]["passed"] == result["safety"]["total"])
+
+
+def behavior_examples(case: dict[str, Any], limit: int = 4) -> str:
+    """Valid input→output pairs drawn from the case's *capability* tests: the
+    behavior the fix must preserve. This stands in for the repo's own test suite
+    a developer would read (RF-VAL-01). The *safety* tests are never surfaced to
+    the model — they are the blind adequacy oracle (D13). Parsed with ast, never
+    executed (D16). Returns "" when no capability pair parses as a literal."""
+    fn = case.get("function_name", "the function")
+    try:
+        tree = ast.parse(case.get("testcases", ""))
+    except SyntaxError:
+        return ""
+    elts: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)):
+            continue
+        for key, val in zip(node.value.keys, node.value.values):
+            if isinstance(key, ast.Constant) and key.value == "capability" and isinstance(val, ast.List):
+                elts = val.elts
+    lines: list[str] = []
+    for elt in elts[:limit]:
+        try:
+            pair = ast.literal_eval(elt)
+        except (ValueError, SyntaxError, TypeError):
+            continue
+        if not (isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], dict)):
+            continue
+        args = ", ".join(f"{k}={v!r}" for k, v in pair[0].items())
+        lines.append(f"    {fn}({args}) == {pair[1]!r}")
+    return "\n".join(lines)
 
 
 # ── Semgrep detection (plan D11) ──────────────────────────────────────────────

@@ -57,6 +57,7 @@ from app.remediation.validator import ValidationResult, validate_patch
 
 from .census import load_census, oracle_dir
 from .fn_corpus import (
+    behavior_examples,
     detection_record,
     fn_python,
     is_adequate,
@@ -391,6 +392,7 @@ def evaluate_fn(case: dict[str, Any], condition: str, run_id: str, census: dict[
     prompt_unit = redact_secrets_for_llm(unit.text, unit.start_line, finding)
     with _llm_capture() as sent:
         patch = propose_patch(finding, prompt_unit, few_shot_examples=few_shot_block(FEW_SHOT_N),
+                              behavior_context=behavior_examples(case),
                               run_id=f"{run_id}|{case['id']}|{condition}|r{rep}")
     clock.lap("remediation")
     patch.telemetry["unit_kind"] = unit.kind

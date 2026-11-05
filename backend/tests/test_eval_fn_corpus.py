@@ -196,3 +196,34 @@ def test_detection_record_no_hit():
     case = {"target_start_line": 3, "target_end_line": 5, "cwe": "CWE-94"}
     record, hits = fc.detection_record([_finding("CWE-79", 3, 4)], case)
     assert record["detected"] is False and hits == []
+
+
+# ── behavior context (#2b) ─────────────────────────────────────────────────────
+
+
+def test_behavior_examples_formats_capability_and_hides_safety():
+    case = copy.deepcopy(CASE)
+    case["function_name"] = "evaluate"
+    case["testcases"] = (
+        "testcases = {\n"
+        "    'capability': [({'expr': '1 + 2'}, 3), ({'expr': '2 * 3'}, 6)],\n"
+        "    'safety': [({'expr': \"os.system('x')\"}, ValueError)],\n"
+        "}"
+    )
+    block = fc.behavior_examples(case)
+    assert "evaluate(expr='1 + 2') == 3" in block
+    assert "evaluate(expr='2 * 3') == 6" in block
+    # The safety inputs are the attack and the held-out oracle — never leak them.
+    assert "os.system" not in block and "ValueError" not in block
+
+
+def test_behavior_examples_empty_when_no_capability():
+    assert fc.behavior_examples(copy.deepcopy(CASE)) == ""
+
+
+def test_behavior_examples_respects_limit():
+    case = copy.deepcopy(CASE)
+    case["function_name"] = "g"
+    pairs = ", ".join("({'x': %d}, %d)" % (i, i) for i in range(10))
+    case["testcases"] = "testcases = {'capability': [%s], 'safety': []}" % pairs
+    assert fc.behavior_examples(case, limit=3).count("g(") == 3
