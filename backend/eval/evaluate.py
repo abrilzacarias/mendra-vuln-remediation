@@ -80,8 +80,10 @@ CONDITIONS = ("production", "known_finding")
 REPETITIONS = {"sca": 3, "fn": 2}
 OUTCOMES = {1: "pre_model_discard", 2: "abstention", 3: "syntax_invalid", 4: "not_adequate", 5: "adequate"}
 INFRA_ATTEMPTS = 3
-# Same default the worker applies when a repo has no Configuration row.
-FEW_SHOT_N = 1
+# RF-LLM-01: the prior ablation (scripts/evaluation sweep) put functional
+# adequacy highest at 3 worked examples (62% at n=1 → 78% at n=3); more than
+# that lengthened the prompt without helping a 7B. Tuned on the pilot dev set.
+FEW_SHOT_N = 3
 # can_fix=false the pipeline forced (not the model's choice); never counted as
 # an abstention the model declared.
 _PIPELINE_FAILURES = {llm_module.TIMEOUT, llm_module.ERROR, llm_module.CONTEXT_OVERFLOW, llm_module.MALFORMED}

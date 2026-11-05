@@ -14,6 +14,12 @@ SCOPE
 - Modify only the code inside the provided target unit. Do not touch, assume or
   invent anything outside it. Keep the unit's public signature and observable
   behavior intact so existing tests keep passing.
+- Preserve the unit's legitimate behavior for every valid input. The fix must
+  block only the malicious or unsafe input; it must not reject, narrow or change
+  the results the unit already produces for valid input. (For example, if the
+  unit evaluates arithmetic expressions, do not replace it with one that accepts
+  only literals.) If the weakness cannot be removed without breaking legitimate
+  behavior inside the unit, abstain.
 - Prefer the language's standard library and constructs already present in the
   unit. Do not introduce new third-party dependencies.
 - If the fix needs a standard-library module that is not already imported, you

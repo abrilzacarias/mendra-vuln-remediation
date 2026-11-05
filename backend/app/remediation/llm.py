@@ -344,14 +344,37 @@ def inference_options(options_override: dict | None = None) -> dict:
     return options
 
 
+# RF-LLM-01: constrain generation to the exact output schema instead of bare
+# `format: "json"`. Free JSON mode let the model emit a well-formed object that
+# was missing a required key (e.g. "fixed_code"), which _parse_response can only
+# treat as MALFORMED — a lost case, not an honest abstention. The grammar forces
+# all seven keys with the right types; content is still the model's own.
+_RESPONSE_FORMAT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "can_fix": {"type": "boolean"},
+        "cwe": {"type": "string"},
+        "explanation": {"type": "string"},
+        "fixed_code": {"type": "string"},
+        "change_summary": {"type": "string"},
+        "confidence": {"type": "number"},
+        "residual_risk": {"type": "string"},
+    },
+    "required": [
+        "can_fix", "cwe", "explanation", "fixed_code",
+        "change_summary", "confidence", "residual_risk",
+    ],
+}
+
+
 def _call_ollama(
     system_prompt: str,
     user_prompt: str,
     model: str,
     options_override: dict | None = None,
 ) -> OllamaResult:
-    """POST /api/chat with format=json. Default: temperature=0 for determinism.
-    options_override lets the eval harness sweep over sampling knobs.
+    """POST /api/chat with a JSON-schema format. Default: temperature=0 for
+    determinism. options_override lets the eval harness sweep over sampling knobs.
 
     Returns an OllamaResult so callers can see prompt_eval_count and
     done_reason, which are what the overflow guards in propose_patch inspect.
@@ -361,7 +384,7 @@ def _call_ollama(
     payload = {
         "model": model,
         "stream": False,
-        "format": "json",
+        "format": _RESPONSE_FORMAT,
         "options": options,
         "messages": [
             {"role": "system", "content": system_prompt},
