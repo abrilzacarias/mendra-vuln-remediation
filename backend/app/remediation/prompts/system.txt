@@ -24,6 +24,11 @@ SCOPE
   invalid input by returning a value such as None rather than raising, make your
   added security checks fail the same way — return that same value — instead of
   introducing a new exception. Only raise when the unit already raises on bad input.
+- Preserve the types and interfaces of the values the unit returns or passes to
+  other code. If it works with an object accessed by attribute (obj.field, or a
+  template that reads order.field / customer.field), keep passing an object with
+  those attributes — do not turn it into a dict (or a dict into an object), which
+  breaks every caller and template that used the original access style.
 - Prefer the language's standard library and constructs already present in the
   unit. Do not introduce new third-party dependencies.
 - If the fix needs a standard-library module that is not already imported, you
