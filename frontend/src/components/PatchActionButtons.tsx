@@ -19,7 +19,7 @@ function apiDetail(e: unknown): unknown {
 function ErrorLine({ error }: { error: string | null }) {
   if (!error) return null;
   return (
-    <div className="mu" role="alert" style={{ fontSize: 12, color: "#FF8CA0" }}>
+    <div className="mu" role="alert" style={{ fontSize: 12, color: "var(--error-text)" }}>
       {error}
     </div>
   );

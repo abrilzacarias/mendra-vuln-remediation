@@ -35,8 +35,8 @@ export function MetricsPage() {
       )}
 
       {status === "error" && (
-        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-          <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("metrics.error")}</h2>
+        <section className="card err">
+          <h2 style={{ marginBottom: 6 }}>{t("metrics.error")}</h2>
           <p className="mu" style={{ fontSize: 13 }}>{error.message}</p>
           <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>{t("common.retry")}</button>
         </section>

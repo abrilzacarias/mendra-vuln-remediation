@@ -73,8 +73,8 @@ function RepoConfigSections({ repositoryId }: { repositoryId: string }) {
   }
   if (status === "error") {
     return (
-      <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-        <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("config.loadError")}</h2>
+      <section className="card err">
+        <h2 style={{ marginBottom: 6 }}>{t("config.loadError")}</h2>
         <p className="mu" style={{ fontSize: 13 }}>{error.message}</p>
         <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>
           {t("common.retry")}
@@ -274,7 +274,7 @@ function SaveBar({ dirty, state, error, onSave }:
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
       {state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
       {state === "error" && (
-        <span style={{ color: "#FF8CA0", fontSize: 12 }} title={error ?? ""}>
+        <span style={{ color: "var(--error-text)", fontSize: 12 }} title={error ?? ""}>
           {t("config.saveError")}
         </span>
       )}

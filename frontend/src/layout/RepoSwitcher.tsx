@@ -28,8 +28,8 @@ export function RepoSwitcher() {
   }
   if (state.status === "error") {
     return (
-      <div className="repo" style={{ borderColor: "#5A1F31" }}>
-        <span style={{ color: "#FF8CA0", fontSize: 12 }}>{t("repos.loadError")}</span>
+      <div className="repo" style={{ borderColor: "var(--error-border)" }}>
+        <span style={{ color: "var(--error-text)", fontSize: 12 }}>{t("repos.loadError")}</span>
       </div>
     );
   }
@@ -44,7 +44,7 @@ export function RepoSwitcher() {
         style={{
           borderColor: "var(--accent)",
           background: "var(--accent-bg)",
-          color: "#fff",
+          color: "var(--accent)",
           textAlign: "center",
           cursor: "pointer",
         }}

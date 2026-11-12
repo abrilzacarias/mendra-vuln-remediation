@@ -387,6 +387,9 @@ export const en = {
   user: {
     logout: "Sign out",
     signedInAs: "Signed in as {name}",
+    logoutConfirmTitle: "Sign out?",
+    logoutConfirmBody: "You'll need to sign in again with GitLab to access Mendra.",
+    logoutConfirmLabel: "Sign out",
   },
 
   repos: {

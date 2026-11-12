@@ -30,7 +30,7 @@ export function DashboardPage() {
     return (
       <>
         <div className="top"><div><h1>{t("dashboard.title")}</h1></div></div>
-        <section className="card" style={{ borderColor: "var(--accent)", background: "#12112B" }}>
+        <section className="card" style={{ borderColor: "var(--accent)", background: "var(--accent-bg)" }}>
           <h2 style={{ marginBottom: 14 }}>{t("repos.addFirst")}</h2>
           <a className="btn pri" href="/onboarding">
             {t("repos.connect")} →
@@ -53,8 +53,8 @@ export function DashboardPage() {
     return (
       <>
         <div className="top"><div><h1>{t("dashboard.title")}</h1></div></div>
-        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-          <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("common.error")}</h2>
+        <section className="card err">
+          <h2 style={{ marginBottom: 6 }}>{t("common.error")}</h2>
           <p className="mu" style={{ fontSize: 13 }}>{message}</p>
           <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={onRetry}>
             {t("common.retry")}
@@ -104,10 +104,10 @@ function DashboardView({ data }: { data: DashboardSummary }) {
         </div>
         <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", marginTop: 16, gap: 2 }}
           role="img" aria-label={t("dashboard.sevSectionTotal", { total: data.open_findings_total })}>
-          <i style={{ width: `${(sev.critical / total) * 100}%`, background: "#FF6B86" }} />
-          <i style={{ width: `${(sev.high / total) * 100}%`, background: "#FFA94D" }} />
-          <i style={{ width: `${(sev.medium / total) * 100}%`, background: "#F2D24B" }} />
-          <i style={{ width: `${(sev.low / total) * 100}%`, background: "#6AB0FF" }} />
+          <i style={{ width: `${(sev.critical / total) * 100}%`, background: "var(--crit)" }} />
+          <i style={{ width: `${(sev.high / total) * 100}%`, background: "var(--high)" }} />
+          <i style={{ width: `${(sev.medium / total) * 100}%`, background: "var(--med)" }} />
+          <i style={{ width: `${(sev.low / total) * 100}%`, background: "var(--low)" }} />
         </div>
       </section>
 
@@ -146,10 +146,10 @@ function HealthCard({ score, delta }: { score: number; delta: number }) {
   return (
     <div className="card" style={{ display: "flex", gap: 18, alignItems: "center" }}>
       <svg width="92" height="92" viewBox="0 0 92 92" role="img" aria-label={t("dashboard.healthLabel")} style={{ flex: "none" }}>
-        <circle cx="46" cy="46" r="38" fill="none" stroke="#1B222D" strokeWidth="9" />
-        <circle cx="46" cy="46" r="38" fill="none" stroke="#3FD08E" strokeWidth="9" strokeLinecap="round"
+        <circle cx="46" cy="46" r="38" fill="none" stroke="var(--chart-track)" strokeWidth="9" />
+        <circle cx="46" cy="46" r="38" fill="none" stroke="var(--success)" strokeWidth="9" strokeLinecap="round"
           strokeDasharray={`${dash} ${238.8 - dash}`} transform="rotate(-90 46 46)" />
-        <text x="46" y="52" textAnchor="middle" fontFamily="IBM Plex Sans" fontSize="24" fontWeight="600" fill="#E7EBF1">
+        <text x="46" y="52" textAnchor="middle" fontFamily="IBM Plex Sans" fontSize="24" fontWeight="600" fill="var(--text)">
           {score}
         </text>
       </svg>
@@ -230,22 +230,22 @@ function TrendCard({ points }: { points: TrendPoint[] }) {
     <section className="card" style={{ flex: "1 1 420px", minWidth: 0 }} aria-label={t("dashboard.trend30d")}>
       <h2 style={{ marginBottom: 8 }}>{t("dashboard.trend30d")}</h2>
       <svg viewBox="0 0 540 170" width="100%" role="img">
-        <g stroke="#1E2530" strokeWidth="1">
+        <g stroke="var(--border)" strokeWidth="1">
           <line x1={xStart} y1={yTop} x2={xEnd} y2={yTop} />
           <line x1={xStart} y1={(yTop + yBottom) / 2} x2={xEnd} y2={(yTop + yBottom) / 2} />
           <line x1={xStart} y1={yBottom} x2={xEnd} y2={yBottom} />
         </g>
-        <g fontFamily="JetBrains Mono" fontSize="10" fill="#93A0B3">
+        <g fontFamily="JetBrains Mono" fontSize="10" fill="var(--muted)">
           <text x="28" y={yTop + 3} textAnchor="end">{max}</text>
           <text x="28" y={(yTop + yBottom) / 2 + 3} textAnchor="end">{Math.round((max + min) / 2)}</text>
           <text x="28" y={yBottom + 3} textAnchor="end">{min}</text>
           <text x={xStart} y="162" textAnchor="middle">{shortDate(points[0].date)}</text>
           <text x={xEnd} y="162" textAnchor="middle">{shortDate(points[points.length - 1].date)}</text>
         </g>
-        <polygon points={`${coords.join(" ")} ${xEnd},${yBottom} ${xStart},${yBottom}`} fill="#8E84F7" fillOpacity=".12" />
-        <polyline points={coords.join(" ")} fill="none" stroke="#8E84F7" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
-        <circle cx={xEnd} cy={scaleY(last)} r="4" fill="#8E84F7" />
-        <text x={xEnd - 6} y={scaleY(last) - 10} textAnchor="end" fontFamily="JetBrains Mono" fontSize="11" fill="#E7EBF1">{last}</text>
+        <polygon points={`${coords.join(" ")} ${xEnd},${yBottom} ${xStart},${yBottom}`} fill="var(--accent)" fillOpacity=".12" />
+        <polyline points={coords.join(" ")} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx={xEnd} cy={scaleY(last)} r="4" fill="var(--accent)" />
+        <text x={xEnd - 6} y={scaleY(last) - 10} textAnchor="end" fontFamily="JetBrains Mono" fontSize="11" fill="var(--text)">{last}</text>
       </svg>
     </section>
   );

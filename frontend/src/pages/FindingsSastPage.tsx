@@ -30,8 +30,8 @@ export function FindingsSastPage() {
       )}
 
       {status === "error" && (
-        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-          <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("findings.sast.categoryError")}</h2>
+        <section className="card err">
+          <h2 style={{ marginBottom: 6 }}>{t("findings.sast.categoryError")}</h2>
           <p className="mu" style={{ fontSize: 13 }}>{error.message}</p>
           <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>
             {t("common.retry")}
@@ -89,7 +89,7 @@ function CategoryCard({
         textAlign: "left",
         cursor: "pointer",
         borderColor: expanded ? "var(--accent)" : undefined,
-        background: expanded ? "#1A1740" : undefined,
+        background: expanded ? "var(--accent-bg)" : undefined,
       }}
       onClick={onToggle}
       aria-expanded={expanded}
@@ -122,7 +122,7 @@ function CategoryDrilldown({ categoryKey, onClose }: { categoryKey: string; onCl
 
   return (
     <section className="card ftable" aria-label={label}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 18px", borderBottom: "1px solid #1A212B", gap: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 18px", borderBottom: "1px solid var(--row-border)", gap: 10 }}>
         <h2>{label}</h2>
         <button type="button" className="btn sm gh" onClick={onClose} aria-label={t("findings.sast.close")}>×</button>
       </div>
