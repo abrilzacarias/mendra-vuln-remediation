@@ -100,7 +100,7 @@ For development without the full stack: Python 3.11+ and Node 20+.
 ## 🚀 Quick start
 
 ```bash
-git clone https://github.com/<your-org>/mendra-vuln-remediation.git
+git clone https://github.com/abrilzacarias/mendra-vuln-remediation.git
 cd mendra-vuln-remediation
 cp .env.example .env
 # edit .env — set GITLAB_OAUTH_CLIENT_ID / SECRET and TOKEN_ENCRYPTION_KEY

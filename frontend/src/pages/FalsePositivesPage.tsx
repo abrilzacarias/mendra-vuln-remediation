@@ -30,7 +30,7 @@ export function FalsePositivesPage() {
       {status === "loading" && <section className="card"><div className="mu">{t("common.loading")}</div></section>}
 
       {status === "error" && (
-        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
+        <section className="card err">
           <p className="mu" style={{ fontSize: 13 }}>{error.message}</p>
           <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>{t("common.retry")}</button>
         </section>

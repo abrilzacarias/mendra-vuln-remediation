@@ -24,8 +24,8 @@ export function FindingDetailPage() {
   if (status === "loading") return <div className="mu">{t("findingDetail.loading")}</div>;
   if (status === "error" || !data) {
     return (
-      <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-        <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("findingDetail.cantLoad")}</h2>
+      <section className="card err">
+        <h2 style={{ marginBottom: 6 }}>{t("findingDetail.cantLoad")}</h2>
         <p className="mu" style={{ fontSize: 13 }}>{error?.message ?? t("findingDetail.notFound")}</p>
         <button type="button" className="btn sm" style={{ marginTop: 10 }} onClick={reload}>{t("common.retry")}</button>
       </section>
@@ -143,7 +143,7 @@ function RemediationSection({
   return (
     <>
       {isDiscarded && patch.discard_reason && (
-        <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
+        <section className="card err">
           <h2 style={{ marginBottom: 6 }}>{t("findingDetail.remediation.discardReason")}</h2>
           <p className="mu" style={{ fontSize: 13, maxWidth: 820 }}>{patch.discard_reason}</p>
         </section>
@@ -230,8 +230,8 @@ function ValidationTile({
   }
   if (ok === false) {
     return (
-      <div className="vi" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-        <span className="ic" style={{ background: "#2B1019", borderColor: "#5A1F31", color: "#FF8CA0" }}>✕</span>
+      <div className="vi fail">
+        <span className="ic">✕</span>
         <div>
           <div style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${failKey}`)}</div>
           {error && <div className="mu mono" style={{ fontSize: 12 }}>{error}</div>}
@@ -375,7 +375,7 @@ function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => voi
         {busy === "discard" ? t("findingDetail.discardInFlight") : t("findingDetail.discardPatch")}
       </button>
       {error && (
-        <div className="mu" role="alert" style={{ fontSize: 12, color: "#FF8CA0" }}>
+        <div className="mu" role="alert" style={{ fontSize: 12, color: "var(--error-text)" }}>
           {error}
         </div>
       )}

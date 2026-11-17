@@ -6,6 +6,7 @@ build/
 .venv/
 venv/
 .env
+*.env.local
 *.db
 *.sqlite3
 .pytest_cache/
@@ -27,6 +28,8 @@ ROADME.md
 
 # Claude Code local state (scheduled tasks, local settings)
 .claude/
+.agents/
+skills-lock.json
 
 # Evaluation sweep outputs — reproducible from `python -m scripts.evaluation.sweep`
 backend/scripts/evaluation/outputs/

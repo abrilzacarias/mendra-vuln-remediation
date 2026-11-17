@@ -70,7 +70,7 @@ export function PullRequestDetailPage() {
 
         <aside className="card" style={{ flex: "1 1 280px", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
           {data.check_state === "failed" && (
-            <div style={{ fontWeight: 600, color: "#FF8CA0" }}>{t("pullRequests.detail.checksFailed")}</div>
+            <div style={{ fontWeight: 600, color: "var(--error-text)" }}>{t("pullRequests.detail.checksFailed")}</div>
           )}
           {canAct && <PrPrimaryAction patchId={data.fixes[0].patch_id} mrIid={data.mr_iid} draft={data.draft} onDone={reload} />}
           {data.web_url && (
@@ -125,8 +125,8 @@ function StateTag({ state, draft }: { state: string; draft: boolean }) {
 function ErrorCard({ message, onRetry }: { message: string; onRetry?: () => void }) {
   const { t } = useI18n();
   return (
-    <section className="card" style={{ borderColor: "#5A1F31", background: "#1A0E14" }}>
-      <h2 style={{ color: "#FF8CA0", marginBottom: 6 }}>{t("pullRequests.detail.cantLoad")}</h2>
+    <section className="card err">
+      <h2 style={{ marginBottom: 6 }}>{t("pullRequests.detail.cantLoad")}</h2>
       <p className="mu" style={{ fontSize: 13 }}>{message}</p>
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
         {onRetry && <button type="button" className="btn sm" onClick={onRetry}>{t("common.retry")}</button>}

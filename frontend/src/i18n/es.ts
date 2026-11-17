@@ -378,6 +378,9 @@ export const es: Dictionary = {
   user: {
     logout: "Cerrar sesión",
     signedInAs: "Sesión de {name}",
+    logoutConfirmTitle: "¿Cerrar sesión?",
+    logoutConfirmBody: "Deberás volver a iniciar sesión con GitLab para acceder a Mendra.",
+    logoutConfirmLabel: "Cerrar sesión",
   },
 
   repos: {

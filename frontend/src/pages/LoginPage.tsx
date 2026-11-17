@@ -5,7 +5,7 @@ import { useI18n } from "../i18n";
 // ── SVG assets ─────────────────────────────────────────────────────────────
 
 const ShieldLogo = (
-  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#8E84F7" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6l-8-3Z" />
     <path d="m9 12 2 2 4-4" />
   </svg>
@@ -59,12 +59,12 @@ export function LoginPage() {
   }
 
   return (
-    <div style={{
+    <div data-theme="dark" style={{
       minHeight: "100vh",
       display: "flex",
       flexWrap: "wrap",
-      background: "var(--bg)",
-      color: "var(--text)",
+      background: "#0a0d12",
+      color: "#e7ebf1",
     }}>
       <BrandPane />
       <FormPane onSignIn={login} loading={status === "loading"} />
@@ -154,8 +154,8 @@ function Feature({ icon, title }: { icon: React.ReactNode; title: string }) {
           width: 36,
           height: 36,
           borderRadius: 8,
-          border: "1px solid #3A3578",
-          background: "#1A1740",
+          border: "1px solid var(--border-strong)",
+          background: "var(--accent-bg)",
           color: "var(--accent-weak)",
           display: "flex",
           alignItems: "center",

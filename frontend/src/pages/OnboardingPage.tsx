@@ -35,7 +35,7 @@ const CrossIcon = (
 );
 
 const Shield = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#8E84F7" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6l-8-3Z" />
     <path d="m9 12 2 2 4-4" />
   </svg>
