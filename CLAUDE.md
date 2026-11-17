@@ -1,6 +1,6 @@
 # Mendra — project guide for Claude
 
-Mendra is an open-source, self-hosted security tool that integrates into CI/CD pipelines (GitLab CE webhook-driven) to detect vulnerabilities and auto-propose fixes as reviewable Pull Requests. The LLM (Qwen2.5-Coder-7B-Instruct via Ollama) runs locally — no code ever leaves the org's infrastructure.
+Mendra is an open-source, self-hosted security tool that integrates into CI/CD pipelines (GitLab CE webhook-driven) to detect vulnerabilities and auto-propose fixes as reviewable Pull Requests. The LLM (Qwen2.5-Coder-14B-Instruct via Ollama) runs locally — no code ever leaves the org's infrastructure.
 
 ## Core invariants (from thesis design decisions)
 
@@ -22,7 +22,7 @@ Mendra is an open-source, self-hosted security tool that integrates into CI/CD p
 | SCA | Trivy (CLI → JSON) |
 | Secrets | Gitleaks (CLI → JSON) |
 | LLM runtime | Ollama (local HTTP, `format: "json"`, temp 0) |
-| LLM model | Qwen2.5-Coder-7B-Instruct, Q4_K_M (`qwen2.5-coder:7b`, RTX 3060 12 GB) — canonical since tag `eval-v1` |
+| LLM model | Qwen2.5-Coder-14B-Instruct (`qwen2.5-coder:14b`, RTX 3060 12 GB) — canonical since tag `eval-v1` |
 | Frontend | TypeScript + React |
 | VCS target | GitLab CE self-hosted (Webhooks + REST API) |
 | Containers | Docker Compose |
