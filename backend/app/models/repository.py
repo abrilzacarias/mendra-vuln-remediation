@@ -33,6 +33,14 @@ class Configuration(Base, TimestampMixin):
         ForeignKey("repositories.id"), nullable=False, unique=True
     )
     severity_threshold: Mapped[str] = mapped_column(String(20), default="MEDIUM")
+    # RF-GATE-01 engine-confidence floor. Semgrep tags each finding LOW/MEDIUM/HIGH
+    # confidence; findings below this floor are dropped before the LLM as noise.
+    # Default MEDIUM preserves the original "drop LOW" behaviour; set LOW to keep
+    # everything (nothing dropped), HIGH to also drop MEDIUM. Trivy/Gitleaks carry
+    # no confidence field and are never dropped by this filter.
+    min_engine_confidence: Mapped[str] = mapped_column(
+        String(10), default="MEDIUM", server_default="MEDIUM", nullable=False
+    )
     # Per-repo override for RF-VAL-02 auto-publish threshold. NULL = fall back
     # to decision.DEFAULT_AUTO_CONFIDENCE (0.85). Separating "not set" from
     # "explicitly chose a value" keeps the canonical default in one place

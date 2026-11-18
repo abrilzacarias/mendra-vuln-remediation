@@ -7,12 +7,12 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* surfaces — purple-tinted dark */
-  --bg:           #0b0914;
-  --panel:        #12101d;
-  --panel-2:      #0f0d19;
-  --border:       #25203a;
-  --border-strong:#342a4e;
+  /* surfaces — purple-tinted dark, ramped bg < panel < surface for elevation */
+  --bg:           #0a0812;
+  --panel:        #14121f;
+  --panel-2:      #100e1a;
+  --border:       #231e36;
+  --border-strong:#332a4c;
 
   /* text */
   --text:         #e7ebf1;
@@ -78,23 +78,25 @@
 }
 
 /* ── tokens: light ──────────────────────────────────────────────── */
+/* Structural surfaces (bg/panel/border/sidebar) are near-neutral with only a
+   faint cool cast; violet is reserved for accent moments (active nav, buttons,
+   bars, focus) so the brand reads as a deliberate highlight, not a wash. */
 [data-theme="light"] {
   color-scheme: light;
 
-  /* violet-50 page bg + white cards = purple present everywhere */
-  --bg:           #f5f3ff;
+  --bg:           #f7f5fd;
   --panel:        #ffffff;
-  --panel-2:      #ede9fe;
-  --border:       #c4b5fd;
-  --border-strong:#a78bfa;
+  --panel-2:      #f1ecfb;
+  --border:       #e3dcf3;
+  --border-strong:#cfc4e8;
 
-  --text:         #1a1433;
-  --muted:        #5b509a;
-  --dim:          #2e2660;
+  --text:         #1b1733;
+  --muted:        #665d85;
+  --dim:          #342c54;
 
   --accent:       #7c3aed;
-  --accent-weak:  #8b5cf6;
-  --accent-bg:    #c4b5fd;
+  --accent-weak:  #6d28d9;
+  --accent-bg:    #eadffd;
 
   --success:      #059669;
   --crit:         #b91c1c;
@@ -102,15 +104,15 @@
   --med:          #92400e;
   --low:          #1d4ed8;
 
-  --surface:      #e8e2fc;
-  --surface-2:    #ddd6fe;
-  --tint:         #a78bfa;
-  --row-border:   #ddd6fe;
-  --sidebar-bg:   #ddd6fe;
-  --sidebar-border:#a78bfa;
-  --switch-bg:    #a78bfa;
-  --chart-track:  #ddd6fe;
-  --hover-border: #7c3aed;
+  --surface:      #f1ecfb;
+  --surface-2:    #e7defa;
+  --tint:         #ddd2f3;
+  --row-border:   #e9e2f6;
+  --sidebar-bg:   #f3eefc;
+  --sidebar-border:#e3dcf3;
+  --switch-bg:    #cfc4e8;
+  --chart-track:  #e7defa;
+  --hover-border: #bcabe4;
 
   --error-bg:     #fef2f2;
   --error-border: #fecaca;
@@ -159,6 +161,8 @@ body {
 a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 h2 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -299,6 +303,23 @@ p  { margin: 0; }
   color: var(--dim);
   white-space: nowrap;
 }
+
+/* primary action bar — the decision a reviewer lands on (see correction → act).
+   Buttons drop their full-width modifier so they sit inline. */
+.actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 16px; }
+.actionbar .lead { flex: 1 1 220px; min-width: 0; font-weight: 500; }
+.actionbar .lead span { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.actionbar .btn.w { width: auto; }
+.actionbar.review { border-color: var(--accent); background: var(--accent-bg); }
+
+/* compact validation summary — one line, expandable to the full gate tiles */
+.vsum { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.vsum .dot2 { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.vsum.ok .dot2   { background: var(--success); }
+.vsum.bad .dot2  { background: var(--error-text); }
+.vsum.wait .dot2 { background: var(--muted); }
+.vsum b { font-weight: 600; }
+.vsum.bad b { color: var(--error-text); }
 .t-ok     { color: var(--tag-ok-c);     background: var(--tag-ok-bg);     border-color: var(--tag-ok-bd); }
 .t-ac     { color: var(--tag-ac-c);     background: var(--tag-ac-bg);     border-color: var(--tag-ac-bd); }
 .t-bad    { color: var(--tag-bad-c);    background: var(--tag-bad-bg);    border-color: var(--tag-bad-bd); }
@@ -566,6 +587,32 @@ a.row:hover { background: var(--surface); }
 .leg { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); margin: 4px 0 8px; }
 .leg i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 
+/* validation gate funnel (metrics) — deterministic gates each patch clears
+   before publication (RF-VAL-01 compile, GATE-02 rule re-run, test pass). */
+.gates { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: stretch; gap: 10px; }
+.gates .ar { align-self: center; color: var(--muted); display: flex; }
+.gate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  min-width: 0;
+}
+.gate .gl { font-size: 12px; color: var(--muted); }
+.gate b { font-size: 26px; font-weight: 600; line-height: 1.1; font-family: "JetBrains Mono", ui-monospace, monospace; color: var(--text); }
+.gate .gf { font-size: 11px; color: var(--muted); font-family: "JetBrains Mono", ui-monospace, monospace; }
+/* the outcome gate — ties the funnel's end to the brand accent */
+.gate.out { border-color: var(--accent); background: var(--accent-bg); }
+.gate.out b { font-size: 34px; color: var(--accent-weak); }
+
+@media (max-width: 620px) {
+  .gates { grid-template-columns: 1fr; }
+  .gates .ar { transform: rotate(90deg); justify-self: center; }
+}
+
 .tr {
   display: grid;
   gap: 10px;
@@ -776,6 +823,9 @@ a.frow:hover { background: var(--surface); }
 .ob-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
 .ob-bg { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; font-size: 12px; }
 
+/* The shared .search uses flex-grow for the horizontal filter rows; inside the
+   onboarding card (a flex column) that would stretch it to a tall box. */
+.ob-card .search { flex: 0 0 auto; }
 .ob-repos { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
 .ob-repo {
   display: flex;

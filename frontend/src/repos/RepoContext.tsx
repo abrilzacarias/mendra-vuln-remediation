@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { repositoriesApi } from "../api/endpoints";
-import type { ConnectedRepository } from "../api/types";
+import type { ConnectedRepository, RepoCapabilities } from "../api/types";
 import { useAuth } from "../auth/AuthProvider";
 
 type RepoState =
@@ -19,6 +19,9 @@ type RepoState =
 type RepoValue = RepoState & {
   select: (repoId: string | null) => void;
   reload: () => Promise<void>;
+  // GitLab-derived permissions for the selected repo (see docs/access-control.md).
+  // null while loading or when no repo is selected — callers treat null as "no rights".
+  capabilities: RepoCapabilities | null;
 };
 
 const RepoContext = createContext<RepoValue | null>(null);
@@ -27,6 +30,7 @@ const SELECTED_KEY = "mendra:selectedRepoId";
 export function RepoProvider({ children }: { children: ReactNode }) {
   const { status: authStatus } = useAuth();
   const [state, setState] = useState<RepoState>({ status: "loading" });
+  const [capabilities, setCapabilities] = useState<RepoCapabilities | null>(null);
 
   const reload = useCallback(async () => {
     if (authStatus !== "authenticated") return;
@@ -69,7 +73,33 @@ export function RepoProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const value = useMemo<RepoValue>(() => ({ ...state, select, reload }), [state, select, reload]);
+  const selectedId = state.status === "ready" ? state.selected?.id ?? null : null;
+  useEffect(() => {
+    if (!selectedId) {
+      setCapabilities(null);
+      return;
+    }
+    let cancelled = false;
+    setCapabilities(null);
+    repositoriesApi
+      .capabilities(selectedId)
+      .then((caps) => {
+        if (!cancelled) setCapabilities(caps);
+      })
+      .catch(() => {
+        // Treat a lookup failure as "no rights": the write controls stay hidden
+        // and the backend guards still reject the action if one is attempted.
+        if (!cancelled) setCapabilities({ access_level: 0, can_review: false, can_configure: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
+  const value = useMemo<RepoValue>(
+    () => ({ ...state, select, reload, capabilities }),
+    [state, select, reload, capabilities],
+  );
   return <RepoContext.Provider value={value}>{children}</RepoContext.Provider>;
 }
 

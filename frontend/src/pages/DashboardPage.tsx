@@ -236,16 +236,12 @@ function TrendCard({ points }: { points: TrendPoint[] }) {
           <line x1={xStart} y1={yBottom} x2={xEnd} y2={yBottom} />
         </g>
         <g fontFamily="JetBrains Mono" fontSize="10" fill="var(--muted)">
-          <text x="28" y={yTop + 3} textAnchor="end">{max}</text>
-          <text x="28" y={(yTop + yBottom) / 2 + 3} textAnchor="end">{Math.round((max + min) / 2)}</text>
-          <text x="28" y={yBottom + 3} textAnchor="end">{min}</text>
           <text x={xStart} y="162" textAnchor="middle">{shortDate(points[0].date)}</text>
           <text x={xEnd} y="162" textAnchor="middle">{shortDate(points[points.length - 1].date)}</text>
         </g>
         <polygon points={`${coords.join(" ")} ${xEnd},${yBottom} ${xStart},${yBottom}`} fill="var(--accent)" fillOpacity=".12" />
         <polyline points={coords.join(" ")} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
         <circle cx={xEnd} cy={scaleY(last)} r="4" fill="var(--accent)" />
-        <text x={xEnd - 6} y={scaleY(last) - 10} textAnchor="end" fontFamily="JetBrains Mono" fontSize="11" fill="var(--text)">{last}</text>
       </svg>
     </section>
   );

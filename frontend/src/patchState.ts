@@ -1,7 +1,16 @@
 import type { useI18n } from "./i18n";
 
 type T = ReturnType<typeof useI18n>["t"];
-type Opts = { mrIid?: number | null; draft?: boolean; duplicate?: boolean };
+type Opts = { mrIid?: number | null; draft?: boolean; duplicate?: boolean; skipReason?: string | null };
+
+// RF-GATE-01 skip reasons → short labels shown in place of a bare "No patch".
+const SKIP_LABEL: Record<string, string> = {
+  below_severity_threshold: "patchState.skipSeverity",
+  low_confidence: "patchState.skipConfidence",
+  excluded_path: "patchState.skipExcluded",
+  excluded_rule: "patchState.skipExcluded",
+  duplicate_location: "patchState.skipDuplicate",
+};
 
 /** One vocabulary and one colour per patch state, shared by every list and
  *  detail view. Colour carries the meaning; the label stays short. */
@@ -20,7 +29,9 @@ export function patchStateLabel(state: string, t: T, opts: Opts = {}): string {
     case "needs_review": return t("patchState.needsReviewLong");
     case "rejected":
     case "discarded":    return t("patchState.discardedLong");
-    default:             return t("patchState.none");
+    default:
+      if (opts.skipReason && SKIP_LABEL[opts.skipReason]) return t(SKIP_LABEL[opts.skipReason]);
+      return t("patchState.none");
   }
 }
 

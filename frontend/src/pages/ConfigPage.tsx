@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { settingsApi } from "../api/endpoints";
 import type {
+  EngineConfidence,
   RepositoryConfiguration,
   RepositoryConfigurationUpdate,
   SeverityThreshold,
@@ -14,6 +15,7 @@ import { useRepos } from "../repos/RepoContext";
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 const SEVERITY_LEVELS: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+const CONFIDENCE_LEVELS: EngineConfidence[] = ["LOW", "MEDIUM", "HIGH"];
 
 export function ConfigPage() {
   const { t, locale, setLocale } = useI18n();
@@ -89,6 +91,7 @@ function RepoConfigSections({ repositoryId }: { repositoryId: string }) {
 
 function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfiguration; repositoryId: string }) {
   const { t } = useI18n();
+  const canConfigure = useRepos().capabilities?.can_configure ?? false;
   const [draft, setDraft] = useState<RepositoryConfiguration>(initial);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -114,6 +117,7 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
       scan_on_push: draft.scan_on_push,
       scan_on_pr: draft.scan_on_pr,
       severity_threshold: draft.severity_threshold,
+      min_engine_confidence: draft.min_engine_confidence,
       exclusion_paths: draft.exclusion_paths,
       excluded_rules: draft.excluded_rules,
     };
@@ -183,10 +187,30 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
             ))}
           </div>
         </div>
+
+        <div className="set">
+          <div className="l">
+            <b>{t("config.policy.confidenceTitle")}</b>
+            <span>{t("config.policy.confidenceDesc")}</span>
+          </div>
+          <div className="seg" role="group" aria-label={t("config.policy.confidenceTitle")}>
+            {CONFIDENCE_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={draft.min_engine_confidence === lvl ? "on" : ""}
+                aria-pressed={draft.min_engine_confidence === lvl}
+                onClick={() => patch("min_engine_confidence", lvl)}
+              >
+                {t(`config.policy.confidence.${lvl.toLowerCase()}`)}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <SaveBar dirty={dirty} state={saveState} error={saveError} onSave={onSave} />
+        <SaveBar dirty={dirty} state={saveState} error={saveError} onSave={onSave} canConfigure={canConfigure} />
       </div>
     </>
   );
@@ -267,13 +291,16 @@ function ExcludedPathsEditor({ paths, onChange }: { paths: string[]; onChange: (
   );
 }
 
-function SaveBar({ dirty, state, error, onSave }:
-  { dirty: boolean; state: SaveState; error: string | null; onSave: () => void }) {
+function SaveBar({ dirty, state, error, onSave, canConfigure }:
+  { dirty: boolean; state: SaveState; error: string | null; onSave: () => void; canConfigure: boolean }) {
   const { t } = useI18n();
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      {state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
-      {state === "error" && (
+      {!canConfigure && (
+        <span className="mu" style={{ fontSize: 12 }}>{t("config.noConfigureAccess")}</span>
+      )}
+      {canConfigure && state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
+      {canConfigure && state === "error" && (
         <span style={{ color: "var(--error-text)", fontSize: 12 }} title={error ?? ""}>
           {t("config.saveError")}
         </span>
@@ -282,7 +309,8 @@ function SaveBar({ dirty, state, error, onSave }:
         type="button"
         className="btn pri"
         onClick={onSave}
-        disabled={!dirty || state === "saving"}
+        disabled={!canConfigure || !dirty || state === "saving"}
+        title={canConfigure ? undefined : t("config.noConfigureAccess")}
       >
         {state === "saving" ? t("config.saving") : t("config.save")}
       </button>
@@ -347,6 +375,7 @@ function shallowEqual(a: RepositoryConfiguration, b: RepositoryConfiguration): b
   if (a.scan_on_push !== b.scan_on_push) return false;
   if (a.scan_on_pr !== b.scan_on_pr) return false;
   if (a.severity_threshold !== b.severity_threshold) return false;
+  if (a.min_engine_confidence !== b.min_engine_confidence) return false;
   if (!arrayEqual(a.exclusion_paths, b.exclusion_paths)) return false;
   if (!arrayEqual(a.excluded_rules, b.excluded_rules)) return false;
   return true;

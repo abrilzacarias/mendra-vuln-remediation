@@ -90,6 +90,7 @@ const makeFinding = (i: number): FindingDetail => ({
   fixed_version: i === 3 ? "4.17.21" : null,
   created_at: new Date(Date.now() - (i + 1) * 86400000 * 2).toISOString(),
   detected_label: ["SQL Injection", "Hardcoded Secret", "Path Traversal", "Prototype Pollution", "Hardcoded Secret"][i],
+  remediation_skip_reason: i === 2 ? "low_confidence" : null,
   patch: {
     state: (["proposed", "published", "none", "validated", "discarded"] as const)[i],
     mr_iid: i === 1 ? 42 : null,
@@ -202,6 +203,7 @@ const repoConfig: RepositoryConfiguration = {
   scan_on_push: true,
   scan_on_pr: true,
   severity_threshold: "MEDIUM",
+  min_engine_confidence: "MEDIUM",
   exclusion_paths: ["tests/fixtures/**", "docs/**"],
   excluded_rules: [],
 };

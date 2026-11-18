@@ -38,3 +38,12 @@ class ConnectedRepository(BaseModel):
 
 class ConnectedRepositoriesResponse(BaseModel):
     items: list[ConnectedRepository]
+
+
+class RepoCapabilities(BaseModel):
+    """What the current user may do on a repo, derived from their GitLab access
+    level. The UI uses these to gate write controls; the backend enforces the
+    same thresholds on the Mendra-only mutation endpoints."""
+    access_level: int                # GitLab numeric level (0 if no access)
+    can_review: bool                 # mark false positive, discard, override, merge/ready
+    can_configure: bool              # edit per-repo scan policy

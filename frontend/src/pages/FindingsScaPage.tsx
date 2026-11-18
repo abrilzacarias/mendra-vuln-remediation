@@ -216,7 +216,7 @@ function PackageRow({ group }: { group: PackageGroup }) {
                 <span className="mono">{f.rule_id}</span>
                 <span style={{ fontSize: 12.5 }}>{f.message}</span>
                 <span>
-                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate })}</span>
+                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate, skipReason: f.remediation_skip_reason })}</span>
                 </span>
                 <span className="mu">{rel(f.created_at)}</span>
               </Link>
@@ -258,7 +258,7 @@ function FlatView({ items }: { items: FindingListItem[] }) {
                   </span>
                 </span>
                 <span>
-                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate })}</span>
+                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>{patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate, skipReason: f.remediation_skip_reason })}</span>
                 </span>
                 <span className="mu">{rel(f.created_at)}</span>
               </Link>

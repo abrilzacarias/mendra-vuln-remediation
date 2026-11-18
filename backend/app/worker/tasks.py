@@ -23,7 +23,7 @@ from app.models.repository import Repository
 from app.models.scan_run import ScanRun, ScanRunStatus
 from app.remediation.context import ContextTooLarge, TargetUnit, apply_patch, extract_target_unit
 from app.remediation.decision import WEAK_TESTS, Decision, decide
-from app.remediation.gate import filter_findings
+from app.remediation.gate import partition_findings
 from app.remediation.llm import measure_prompt, propose_patch
 from app.remediation.project_context import ProjectContext, build_project_context
 from app.remediation.regression import check_regression
@@ -264,9 +264,10 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
         config.project_context_budget if config and config.project_context else None
     )
 
-    kept = filter_findings(findings, config)
+    kept, skipped_reasons = partition_findings(findings, config)
     log.info("remediation.gate", total=len(findings), kept=len(kept),
-             active_fingerprints=len(active_fingerprints))
+             skipped=len(skipped_reasons), active_fingerprints=len(active_fingerprints))
+    _persist_skip_reasons(kept, skipped_reasons)
 
     for finding in kept:
         # RF-GATE-01: a reviewer already ruled this code a false positive.
@@ -350,6 +351,22 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
         counts["proposed" if patch_dto.can_fix else "discarded"] += 1
 
     return counts
+
+
+def _persist_skip_reasons(kept: list[Finding], skipped_reasons: dict[str, str]) -> None:
+    """Record why RF-GATE-01 dropped each finding so the UI can explain a bare
+    "No patch". Kept findings are cleared in case a prior scan had skipped them."""
+    with get_session() as session:
+        for finding_id, reason in skipped_reasons.items():
+            session.query(Finding).filter(Finding.id == finding_id).update(
+                {"remediation_skip_reason": reason}, synchronize_session=False
+            )
+        kept_ids = [f.id for f in kept]
+        if kept_ids:
+            session.query(Finding).filter(Finding.id.in_(kept_ids)).update(
+                {"remediation_skip_reason": None}, synchronize_session=False
+            )
+        session.commit()
 
 
 def _save_patch(
@@ -639,7 +656,8 @@ def _validate_and_decide(scan_run_id: str, repo_path: str) -> dict[str, int]:
             session.expunge_all()
 
         validation = validate_patch(finding, fixed_code, repo_path,
-                                    unit_start_line=unit_start, unit_end_line=unit_end)
+                                    unit_start_line=unit_start, unit_end_line=unit_end,
+                                    run_tests=True)
         regression = check_regression(finding, fixed_code, repo_path,
                                       unit_start_line=unit_start, unit_end_line=unit_end)
         decision = decide(confidence, validation, regression, config)

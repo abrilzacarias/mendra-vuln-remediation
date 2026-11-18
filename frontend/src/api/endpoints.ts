@@ -9,6 +9,7 @@ import type {
   InitialScan,
   MetricsResponse,
   PatchDetail,
+  RepoCapabilities,
   PullRequestDetail,
   PullRequestSummary,
   RepositoryConfiguration,
@@ -107,6 +108,8 @@ export const repositoriesApi = {
     api.get<GitLabAccessibleRepo[]>("/api/v1/gitlab/accessible-repos"),
   connect: (gitlab_project_id: number) =>
     api.post<ConnectedRepository>("/api/v1/repositories/connect", { gitlab_project_id }),
+  capabilities: (id: string) =>
+    api.get<RepoCapabilities>(`/api/v1/repositories/${id}/capabilities`),
   disconnect: (id: string) =>
     fetch(`/api/v1/repositories/${id}`, { method: "DELETE", credentials: "include" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);

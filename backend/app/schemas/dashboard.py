@@ -80,6 +80,7 @@ class FindingListItem(BaseModel):
     engine: str
     rule_id: str
     cwe_id: str | None = None
+    cwe_name: str | None = None
     severity: str
     message: str
     file_path: str
@@ -91,6 +92,7 @@ class FindingListItem(BaseModel):
     fixed_version: str | None = None
     created_at: datetime
     detected_label: str
+    remediation_skip_reason: str | None = None
     patch: FindingPatchSummary
 
 
@@ -112,7 +114,6 @@ class FindingDetail(FindingListItem):
     scan_run_id: str
     branch: str | None = None
     false_positive: bool = False
-    cwe_name: str | None = None
     code_snippet: str | None = None  # text content of the affected file, if available
     code_snippet_start: int = 1
     history: list[EventLogEntry] = []

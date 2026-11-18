@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import current_user
 from app.core.config import settings as app_settings
 from app.core.database import get_db
+from app.core.gitlab_access import CONFIGURE_LEVEL, assert_repo_access
 from app.core.telemetry import log_event
 from app.models.repository import Configuration, Repository
 from app.models.user import User
@@ -32,6 +33,7 @@ class ConfigurationResponse(BaseModel):
     scan_on_push: bool
     scan_on_pr: bool
     severity_threshold: str
+    min_engine_confidence: str
     exclusion_paths: list[str]
     excluded_rules: list[str]
     project_context: bool
@@ -44,6 +46,7 @@ class ConfigurationUpdate(BaseModel):
     scan_on_push: bool | None = None
     scan_on_pr: bool | None = None
     severity_threshold: str | None = Field(default=None, pattern="^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$")
+    min_engine_confidence: str | None = Field(default=None, pattern="^(LOW|MEDIUM|HIGH)$")
     exclusion_paths: list[str] | None = None
     excluded_rules: list[str] | None = None
     project_context: bool | None = None
@@ -84,6 +87,7 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
         scan_on_push=c.scan_on_push,
         scan_on_pr=c.scan_on_pr,
         severity_threshold=c.severity_threshold,
+        min_engine_confidence=c.min_engine_confidence,
         exclusion_paths=list(c.exclusion_paths or []),
         excluded_rules=list(c.excluded_rules or []),
         project_context=c.project_context,
@@ -123,6 +127,7 @@ def update_configuration(
     repo = db.get(Repository, repository_id)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    assert_repo_access(user, repo, db, CONFIGURE_LEVEL)
     config = _get_or_create_config(repo, db)
 
     changes: dict[str, object] = {}

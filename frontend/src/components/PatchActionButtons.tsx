@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ApiError } from "../api/client";
 import { findingsApi, patchesApi } from "../api/endpoints";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 import { useConfirm, type ConfirmOptions } from "./ConfirmDialog";
 
 /**
@@ -14,6 +15,24 @@ type Props = { patchId: string; mrIid: number; onDone: () => void };
 
 function apiDetail(e: unknown): unknown {
   return e instanceof ApiError ? (e.body as { detail?: unknown } | undefined)?.detail : undefined;
+}
+
+/** True when the user's GitLab access on the selected repo clears REVIEW_LEVEL.
+ *  Gates the write controls below; the backend enforces the same threshold, so
+ *  this is UX only — see docs/access-control.md. */
+export function useCanReview(): boolean {
+  return useRepos().capabilities?.can_review ?? false;
+}
+
+/** Shown in place of a write control when the user cannot review: visible but
+ *  disabled, with a tooltip saying why, so the read-only view stays legible. */
+export function DisabledAction({ label, className = "btn pri w" }: { label: string; className?: string }) {
+  const { t } = useI18n();
+  return (
+    <button type="button" className={className} disabled title={t("findingDetail.noReviewAccess")}>
+      {label}
+    </button>
+  );
 }
 
 function ErrorLine({ error }: { error: string | null }) {
@@ -68,6 +87,7 @@ function ActionButton({
 
 export function MergeButton({ patchId, mrIid, onDone }: Props) {
   const { t } = useI18n();
+  const canReview = useCanReview();
   const [confirm, dialog] = useConfirm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +126,8 @@ export function MergeButton({ patchId, mrIid, onDone }: Props) {
     if (answer.ok) await merge(false);
   }
 
+  if (!canReview) return <DisabledAction label={t("findingDetail.mergePr", { iid: mrIid })} />;
+
   return (
     <>
       <button type="button" className="btn pri w" disabled={busy} onClick={onClick}>
@@ -119,6 +141,7 @@ export function MergeButton({ patchId, mrIid, onDone }: Props) {
 
 export function ReadyButton({ patchId, mrIid, onDone }: Props) {
   const { t } = useI18n();
+  if (!useCanReview()) return <DisabledAction label={t("findingDetail.markReady")} />;
   return (
     <ActionButton
       label={t("findingDetail.markReady")}
@@ -137,6 +160,7 @@ export function ReadyButton({ patchId, mrIid, onDone }: Props) {
 
 export function OverrideButton({ patchId, reason, onDone }: { patchId: string; reason: string | null; onDone: () => void }) {
   const { t } = useI18n();
+  if (!useCanReview()) return <DisabledAction label={t("findingDetail.overrideOpen")} />;
   return (
     <ActionButton
       label={t("findingDetail.overrideOpen")}
@@ -157,6 +181,7 @@ export function OverrideButton({ patchId, reason, onDone }: { patchId: string; r
  *  later scans (RF-GATE-01), so it asks for a reason to leave an audit trail. */
 export function FalsePositiveButton({ findingId, marked, onDone }: { findingId: string; marked: boolean; onDone: () => void }) {
   const { t } = useI18n();
+  const canReview = useCanReview();
   const [confirm, dialog] = useConfirm();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,6 +213,15 @@ export function FalsePositiveButton({ findingId, marked, onDone }: { findingId: 
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!canReview) {
+    return (
+      <DisabledAction
+        label={marked ? t("findingDetail.unmarkFalsePositive") : t("findingDetail.markFalsePositive")}
+        className={marked ? "btn pri w" : "btn sm gh"}
+      />
+    );
   }
 
   return (

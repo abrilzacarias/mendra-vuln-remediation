@@ -14,6 +14,7 @@ from app.api.auth import current_user
 from app.api.dashboard import _check_state_for, _humanize_relative  # noqa: F401
 from app.api.findings import _patch_to_detail
 from app.core.database import get_db
+from app.core.gitlab_access import REVIEW_LEVEL, assert_repo_access
 from app.core.gitlab_oauth import fresh_access_token
 from app.core.telemetry import discard_reason, log_event
 from app.models.finding import Finding, FindingState
@@ -69,6 +70,7 @@ def approve_and_publish_patch(
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
+    assert_repo_access(user, db.get(Repository, p.finding.repository_id), db, REVIEW_LEVEL)
     previous_state = p.state
     overriding = previous_state in (PatchState.rejected, PatchState.discarded)
     if previous_state != PatchState.needs_review and not overriding:
@@ -131,6 +133,7 @@ def discard_patch(
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
+    assert_repo_access(user, db.get(Repository, p.finding.repository_id), db, REVIEW_LEVEL)
     if p.state != PatchState.needs_review:
         raise HTTPException(
             status_code=409,
