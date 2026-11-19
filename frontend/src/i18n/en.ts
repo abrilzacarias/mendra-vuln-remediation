@@ -31,6 +31,8 @@ export const en = {
     config: "Settings",
     noRepo: "—",
     falsePositives: "False positives",
+    expand: "Expand sidebar",
+    collapse: "Collapse sidebar",
   },
 
   severity: {
@@ -427,6 +429,67 @@ export const en = {
     featureLlmDesc: "The model runs locally. Code never leaves.",
     featurePrTitle: "Reviewable pull requests",
     featurePrDesc: "Every fix is a PR you approve.",
+  },
+
+  landing: {
+    navHow: "How it works",
+    navDashboard: "Open dashboard",
+    language: "Language",
+    switchToLight: "Switch to light mode",
+    switchToDark: "Switch to dark mode",
+    eyebrow: "Self-hosted remediation for GitLab CI",
+    heroTitle: "Your pipeline finds the vulnerability. Mendra writes the fix.",
+    heroLede:
+      "A security tool that reviews every push, drafts a patch with a model running on your own hardware, and opens it as a pull request for you to approve. Source code never leaves your infrastructure.",
+    heroCta: "Sign in",
+    heroSecondary: "See how it works",
+    // PR artifact
+    artifactFile: "auth/users.py",
+    artifactCwe: "CWE-89 · SQL injection in query construction",
+    artifactSeverity: "High",
+    artifactReady: "Ready to review",
+    artifactGates: "Compiles · tests pass · rule cleared · diff in scope",
+    // problem
+    problemTitle: "Scanners find more than teams can fix.",
+    problemBody:
+      "Every pipeline run surfaces more vulnerabilities, and the backlog grows faster than anyone can patch it. Handing that code to a cloud model to triage isn't an option when it can't leave your network — so findings pile up: logged, ranked, and unfixed.",
+    // how it works
+    howTitle: "From a failing scan to a pull request, on your own servers.",
+    howLede: "Five steps run automatically on each commit. A person only steps in at the end, to review.",
+    step1Title: "Scan on every push",
+    step1Body: "A GitLab webhook runs Semgrep, Trivy and Gitleaks on the commit and collects the findings.",
+    step2Title: "Scope the finding",
+    step2Body: "Mendra extracts only the function or manifest block that carries the issue — never the whole file or repo.",
+    step3Title: "Draft a fix locally",
+    step3Body: "A code model running in your own Ollama proposes a complete patch, or abstains when it isn't confident.",
+    step4Title: "Clear the gates",
+    step4Body: "The patch has to compile, pass tests, clear the originating rule, and stay within the affected lines. The model never decides alone.",
+    step5Title: "Open a pull request",
+    step5Body: "What's left is a reviewable merge request with the diff and an explanation. You approve it — nothing ever auto-merges.",
+    // product showcase
+    showcaseTitle: "A look inside Mendra.",
+    showcaseLede: "The same screens your team works in, from the first finding to the pull request you approve.",
+    shotDashLabel: "Dashboard",
+    shotDashCap: "Health score, open findings by severity, and the pull requests in flight — one view per repository.",
+    shotFindLabel: "Findings",
+    shotFindCap: "Findings grouped by CWE and ranked by severity, so the critical work surfaces first.",
+    shotFixLabel: "Remediation",
+    shotFixCap: "The proposed fix as a side-by-side diff, with all four validation gates showing green.",
+    shotPrLabel: "Pull request",
+    shotPrCap: "A review-ready merge request: it compiles, the rule clears, confidence is scored. You approve the merge.",
+    // trust
+    trustTitle: "Built to stay inside your walls.",
+    trustLede: "The design decisions that make Mendra safe to run on code you can't send anywhere.",
+    trust1Title: "Code never leaves",
+    trust1Body: "Scanning and inference run entirely on your infrastructure. No finding or source line is sent to a third party.",
+    trust2Title: "The model never decides alone",
+    trust2Body: "Confidence is a signal, not a verdict. Deterministic gates stand between every suggestion and your main branch.",
+    trust3Title: "Every fix is reviewable",
+    trust3Body: "Mendra opens pull requests; it never merges them. A person always has the last word.",
+    // closing
+    ctaTitle: "See it on your own pipeline.",
+    ctaBody: "Sign in with GitLab to connect a repository and run the first scan.",
+    footerNote: "Self-hosted · GitLab CE · local inference",
   },
 
   user: {

@@ -25,52 +25,83 @@ const SHIELD = (
   </svg>
 );
 
+const i = { w: 18, h: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true };
+
+const NAV_ICON = {
+  dashboard: <svg {...i}><rect x="3" y="3" width="7" height="9" rx="1" /><rect x="14" y="3" width="7" height="5" rx="1" /><rect x="14" y="12" width="7" height="9" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /></svg>,
+  sast: <svg {...i}><path d="m8 9-3 3 3 3M16 9l3 3-3 3M13 5l-2 14" /></svg>,
+  sca: <svg {...i}><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><path d="m3.3 7 8.7 5 8.7-5M12 22V12" /></svg>,
+  fp: <svg {...i}><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></svg>,
+  pr: <svg {...i}><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M6 8.5v7M18 9v6M18 9a3 3 0 0 0-3-3h-3" /></svg>,
+  metrics: <svg {...i}><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>,
+  config: <svg {...i}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>,
+};
+
+const ChevronLeft = (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m15 6-6 6 6 6" />
+  </svg>
+);
+
+const LogoutIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+  </svg>
+);
+
 export function Sidebar() {
   const { t } = useI18n();
   const { user, logout } = useAuth();
   const { data } = useAsync<DashboardSummary>(() => dashboardApi.summary(), []);
   const [confirm, dialog] = useConfirm();
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => localStorage.getItem("mendra-sidebar-collapsed") === "1",
+  );
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem("mendra-sidebar-collapsed", next ? "1" : "0");
+      return next;
+    });
+  };
 
   return (
-    <aside className="side">
-      <NavLink to="/dashboard" className="brand">
-        {SHIELD}
-        Mendra
-      </NavLink>
+    <aside className={`side${collapsed ? " col" : ""}`}>
+      <div className="side-head">
+        <NavLink to="/dashboard" className="brand" title="Mendra">
+          {SHIELD}
+          <span className="side-label">Mendra</span>
+        </NavLink>
+        <button
+          type="button"
+          className="side-toggle"
+          onClick={toggleCollapsed}
+          aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
+          title={collapsed ? t("nav.expand") : t("nav.collapse")}
+        >
+          {ChevronLeft}
+        </button>
+      </div>
 
-      <RepoSwitcher />
+      <div className="side-repo">
+        <RepoSwitcher />
+      </div>
 
       <nav className="nav" aria-label="Principal">
-        <NavLink to="/dashboard" className={({ isActive }) => (isActive ? "on" : "")} end>
-          <span>{t("nav.dashboard")}</span>
-        </NavLink>
-        <NavLink to="/hallazgos/sast" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.sast")}</span>
-          <Count value={data?.sast_count} />
-        </NavLink>
-        <NavLink to="/hallazgos/sca" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.sca")}</span>
-          <Count value={data?.sca_count} />
-        </NavLink>
-        <NavLink to="/hallazgos/falsos-positivos" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.falsePositives")}</span>
-        </NavLink>
-        <NavLink to="/pull-requests" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.pullRequests")}</span>
-          <Count value={data?.open_pr_count} />
-        </NavLink>
-        <NavLink to="/metricas" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.metrics")}</span>
-        </NavLink>
-        <NavLink to="/configuracion" className={({ isActive }) => (isActive ? "on" : "")}>
-          <span>{t("nav.config")}</span>
-        </NavLink>
+        <NavItem to="/dashboard" icon={NAV_ICON.dashboard} label={t("nav.dashboard")} collapsed={collapsed} end />
+        <NavItem to="/hallazgos/sast" icon={NAV_ICON.sast} label={t("nav.sast")} collapsed={collapsed} count={data?.sast_count} />
+        <NavItem to="/hallazgos/sca" icon={NAV_ICON.sca} label={t("nav.sca")} collapsed={collapsed} count={data?.sca_count} />
+        <NavItem to="/hallazgos/falsos-positivos" icon={NAV_ICON.fp} label={t("nav.falsePositives")} collapsed={collapsed} />
+        <NavItem to="/pull-requests" icon={NAV_ICON.pr} label={t("nav.pullRequests")} collapsed={collapsed} count={data?.open_pr_count} />
+        <NavItem to="/metricas" icon={NAV_ICON.metrics} label={t("nav.metrics")} collapsed={collapsed} />
+        <NavItem to="/configuracion" icon={NAV_ICON.config} label={t("nav.config")} collapsed={collapsed} />
       </nav>
 
       <div className="sf">
-        <ThemeToggle />
+        <ThemeToggle collapsed={collapsed} />
         {user && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="side-user">
             {user.avatar_url ? (
               <img
                 src={user.avatar_url}
@@ -89,12 +120,12 @@ export function Sidebar() {
                 {(user.name || user.username).slice(0, 1).toUpperCase()}
               </div>
             )}
-            <span style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <span className="side-label" style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {user.name || user.username}
             </span>
             <button
               type="button"
-              className="btn gh sm"
+              className="btn gh sm side-label"
               onClick={async () => {
                 const result = await confirm({
                   title: t("user.logoutConfirmTitle"),
@@ -106,9 +137,9 @@ export function Sidebar() {
               }}
               aria-label={t("user.logout")}
               title={t("user.logout")}
-              style={{ padding: "0 8px", minHeight: 28 }}
+              style={{ padding: collapsed ? 0 : "0 8px", minHeight: 28 }}
             >
-              ⎋
+              {LogoutIcon}
             </button>
           </div>
         )}
@@ -118,12 +149,28 @@ export function Sidebar() {
   );
 }
 
+function NavItem({ to, icon, label, collapsed, count, end }:
+  { to: string; icon: React.ReactNode; label: string; collapsed: boolean; count?: number; end?: boolean }) {
+  return (
+    <NavLink
+      to={to}
+      end={end}
+      className={({ isActive }) => (isActive ? "on" : "")}
+      title={collapsed ? label : undefined}
+    >
+      <span className="nav-ic" aria-hidden="true">{icon}</span>
+      <span className="side-label nav-l">{label}</span>
+      {count !== undefined && <Count value={count} />}
+    </NavLink>
+  );
+}
+
 function Count({ value }: { value: number | undefined }) {
   if (value === undefined) return null;
   return <span className="cnt mono">{value}</span>;
 }
 
-function ThemeToggle() {
+function ThemeToggle({ collapsed }: { collapsed: boolean }) {
   const [theme, setTheme] = useState<string>(
     () => document.documentElement.getAttribute("data-theme") ?? "dark"
   );
@@ -135,14 +182,18 @@ function ThemeToggle() {
     setTheme(next);
   }
 
+  const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+
   return (
     <button
       type="button"
       className="btn gh sm"
       onClick={toggle}
-      aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-      title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-      style={{ justifyContent: "flex-start", gap: 8, padding: "0 6px" }}
+      aria-label={label}
+      title={collapsed ? label : undefined}
+      style={collapsed
+        ? { justifyContent: "center", gap: 0, padding: 0 }
+        : { justifyContent: "flex-start", gap: 8, padding: "0 6px" }}
     >
       {theme === "dark" ? (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -154,7 +205,7 @@ function ThemeToggle() {
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
         </svg>
       )}
-      <span style={{ fontSize: 12 }}>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+      <span className="side-label" style={{ fontSize: 12 }}>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
     </button>
   );
 }

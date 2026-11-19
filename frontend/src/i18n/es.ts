@@ -23,6 +23,8 @@ export const es: Dictionary = {
     config: "Configuración",
     noRepo: "—",
     falsePositives: "Falsos positivos",
+    expand: "Expandir barra lateral",
+    collapse: "Colapsar barra lateral",
   },
 
   severity: {
@@ -418,6 +420,67 @@ export const es: Dictionary = {
     featureLlmDesc: "El modelo corre localmente. El código nunca sale.",
     featurePrTitle: "Pull requests revisables",
     featurePrDesc: "Cada corrección es un PR que aprobás.",
+  },
+
+  landing: {
+    navHow: "Cómo funciona",
+    navDashboard: "Abrir panel",
+    language: "Idioma",
+    switchToLight: "Cambiar a modo claro",
+    switchToDark: "Cambiar a modo oscuro",
+    eyebrow: "Remediación self-hosted para GitLab CI",
+    heroTitle: "Tu pipeline encuentra la vulnerabilidad. Mendra escribe la corrección.",
+    heroLede:
+      "Una herramienta de seguridad que revisa cada push, redacta un patch con un modelo que corre en tu propio hardware y lo abre como un pull request para que lo apruebes. El código fuente nunca sale de tu infraestructura.",
+    heroCta: "Ingresar",
+    heroSecondary: "Ver cómo funciona",
+    // PR artifact
+    artifactFile: "auth/users.py",
+    artifactCwe: "CWE-89 · Inyección SQL al construir la consulta",
+    artifactSeverity: "Alta",
+    artifactReady: "Listo para revisar",
+    artifactGates: "Compila · tests pasan · regla limpia · diff en alcance",
+    // problem
+    problemTitle: "Los scanners encuentran más de lo que los equipos pueden corregir.",
+    problemBody:
+      "Cada corrida del pipeline expone más vulnerabilidades, y el backlog crece más rápido de lo que nadie puede parchear. Mandar ese código a un modelo en la nube para triarlo no es opción cuando no puede salir de tu red — así los hallazgos se acumulan: registrados, priorizados y sin corregir.",
+    // how it works
+    howTitle: "De un scan que falla a un pull request, en tus propios servidores.",
+    howLede: "Cinco pasos corren automáticamente en cada commit. Una persona solo interviene al final, para revisar.",
+    step1Title: "Escanea en cada push",
+    step1Body: "Un webhook de GitLab corre Semgrep, Trivy y Gitleaks sobre el commit y junta los hallazgos.",
+    step2Title: "Acota el hallazgo",
+    step2Body: "Mendra extrae solo la función o el bloque del manifiesto que carga el problema — nunca el archivo o el repo completo.",
+    step3Title: "Redacta la corrección localmente",
+    step3Body: "Un modelo de código corriendo en tu propio Ollama propone un patch completo, o se abstiene cuando no está seguro.",
+    step4Title: "Pasa las compuertas",
+    step4Body: "El patch tiene que compilar, pasar los tests, limpiar la regla de origen y quedar dentro de las líneas afectadas. El modelo nunca decide solo.",
+    step5Title: "Abre un pull request",
+    step5Body: "Lo que queda es un merge request revisable con el diff y una explicación. Vos lo aprobás — nada se mergea solo.",
+    // product showcase
+    showcaseTitle: "Un vistazo dentro de Mendra.",
+    showcaseLede: "Las mismas pantallas en las que trabaja tu equipo, desde el primer hallazgo hasta el pull request que aprobás.",
+    shotDashLabel: "Dashboard",
+    shotDashCap: "Health score, hallazgos abiertos por severidad y los pull requests en curso — una vista por repositorio.",
+    shotFindLabel: "Hallazgos",
+    shotFindCap: "Hallazgos agrupados por CWE y ordenados por severidad, para que lo crítico aparezca primero.",
+    shotFixLabel: "Remediación",
+    shotFixCap: "La corrección propuesta como diff lado a lado, con las cuatro compuertas de validación en verde.",
+    shotPrLabel: "Pull request",
+    shotPrCap: "Un merge request listo para revisar: compila, la regla se limpia, la confianza está medida. Vos aprobás el merge.",
+    // trust
+    trustTitle: "Pensado para quedarse dentro de tus paredes.",
+    trustLede: "Las decisiones de diseño que hacen seguro correr Mendra sobre código que no podés mandar a ningún lado.",
+    trust1Title: "El código nunca sale",
+    trust1Body: "El escaneo y la inferencia corren enteramente en tu infraestructura. Ningún hallazgo ni línea de código se manda a un tercero.",
+    trust2Title: "El modelo nunca decide solo",
+    trust2Body: "La confianza es una señal, no un veredicto. Compuertas deterministas se interponen entre cada sugerencia y tu rama principal.",
+    trust3Title: "Cada corrección es revisable",
+    trust3Body: "Mendra abre pull requests; nunca los mergea. Una persona siempre tiene la última palabra.",
+    // closing
+    ctaTitle: "Velo sobre tu propio pipeline.",
+    ctaBody: "Ingresá con GitLab para conectar un repositorio y correr el primer scan.",
+    footerNote: "Self-hosted · GitLab CE · inferencia local",
   },
 
   user: {

@@ -45,7 +45,7 @@ const ScanRings = (
     <circle cx="100" cy="100" r="96" fill="url(#scanGlow)" />
 
     {/* radar sweep wedge */}
-    <path d="M100 100 L100 4 A96 96 0 0 0 32 32 Z" fill="url(#scanSweep)" />
+    <path className="radar-sweep" d="M100 100 L100 4 A96 96 0 0 0 32 32 Z" fill="url(#scanSweep)" />
 
     <g stroke="var(--accent-weak)" strokeWidth="0.5">
       <circle cx="100" cy="100" r="32" opacity="0.5" />
@@ -58,11 +58,11 @@ const ScanRings = (
 
     <path d="M100 8v26M100 166v26M8 100h26M166 100h26" stroke="var(--accent-weak)" strokeWidth="0.5" opacity="0.18" />
 
-    {/* detected nodes */}
+    {/* detected nodes — blip as the sweep passes */}
     <g fill="var(--accent-weak)" stroke="none">
-      <circle cx="139" cy="72" r="1.8" opacity="0.75" />
-      <circle cx="70" cy="135" r="1.4" opacity="0.55" />
-      <circle cx="132" cy="140" r="1.1" opacity="0.4" />
+      <circle className="radar-blip" cx="139" cy="72" r="1.8" style={{ animationDelay: "0.2s" }} />
+      <circle className="radar-blip" cx="70" cy="135" r="1.4" style={{ animationDelay: "2.1s" }} />
+      <circle className="radar-blip" cx="132" cy="140" r="1.1" style={{ animationDelay: "3.0s" }} />
       <circle cx="100" cy="100" r="2.6" opacity="0.8" />
     </g>
   </svg>
@@ -108,12 +108,12 @@ export function LoginPage() {
   }
 
   return (
-    <div data-theme="dark" style={{
+    <div style={{
       minHeight: "100vh",
       display: "flex",
       flexWrap: "wrap",
-      background: "#0b0914",
-      color: "#e7ebf1",
+      background: "var(--bg)",
+      color: "var(--text)",
     }}>
       <BrandPane />
       <FormPane onSignIn={login} loading={status === "loading"} />
@@ -135,8 +135,8 @@ function BrandPane() {
         background:
           "radial-gradient(1000px 520px at 10% -10%, rgba(124,107,247,0.22) 0%, transparent 55%)," +
           "radial-gradient(760px 480px at 95% 115%, rgba(124,107,247,0.10) 0%, transparent 60%)," +
-          "linear-gradient(180deg, #0b0914 0%, #0e0b1b 100%)",
-        borderRight: "1px solid #1c1730",
+          "linear-gradient(180deg, var(--bg) 0%, var(--panel) 100%)",
+        borderRight: "1px solid var(--border)",
         position: "relative",
         overflow: "hidden",
         display: "flex",
@@ -180,7 +180,7 @@ function BrandPane() {
           <p style={{
             fontSize: 15,
             lineHeight: 1.6,
-            color: "#9390a8",
+            color: "var(--muted)",
             margin: 0,
           }}>
             {t("login.brandSubtitle")}
@@ -225,7 +225,7 @@ function Feature({ icon, title, desc }: { icon: React.ReactNode; title: string; 
       </span>
       <div style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 1 }}>
         <div style={{ fontWeight: 600, fontSize: 14.5 }}>{title}</div>
-        <div style={{ fontSize: 13, lineHeight: 1.5, color: "#9390a8" }}>{desc}</div>
+        <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--muted)" }}>{desc}</div>
       </div>
     </li>
   );
@@ -260,7 +260,7 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
           <h2 style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.01em", margin: 0 }}>
             {t("login.title")}
           </h2>
-          <p style={{ fontSize: 14.5, lineHeight: 1.55, color: "#9390a8", margin: 0 }}>
+          <p style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--muted)", margin: 0 }}>
             {t("login.subtitle")}
           </p>
         </div>
@@ -284,7 +284,7 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
         right: 0,
         fontSize: 12.5,
         lineHeight: 1.5,
-        color: "#6f6b85",
+        color: "var(--dim)",
         margin: 0,
         textAlign: "center",
       }}>
