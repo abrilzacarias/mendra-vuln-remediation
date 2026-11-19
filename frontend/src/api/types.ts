@@ -219,6 +219,9 @@ export type RepositoryConfiguration = {
   min_engine_confidence: EngineConfidence;
   exclusion_paths: string[];
   excluded_rules: string[];
+  // null = this repo uses the deployment default sampling.
+  llm_temperature: number | null;
+  llm_top_p: number | null;
 };
 
 export type RepositoryConfigurationUpdate = Partial<Omit<RepositoryConfiguration, "repository_id">>;
@@ -233,6 +236,7 @@ export type SystemRuntime = {
   llm_endpoint: string;
   llm_model: string;
   llm_temperature: number;
+  llm_top_p: number;
   llm_num_ctx: number;
   llm_seed: number;
   auto_publish_threshold: number;

@@ -362,7 +362,6 @@ export const en = {
     llm: {
       endpointTitle: "Endpoint",
       modelTitle: "Model",
-      temperatureTitle: "Temperature",
       ctxTitle: "Context window",
       seedTitle: "Seed",
     },
@@ -377,6 +376,12 @@ export const en = {
         high: "High",
       },
       autoPublishTitle: "Confidence to publish without Draft",
+      samplingTitle: "LLM sampling (this repo)",
+      samplingDesc: "Override the model's temperature / top-p for this repo. Leave empty to use the deployment default.",
+      temperatureLabel: "Temperature",
+      topPLabel: "Top-p",
+      samplingDefault: "default",
+      samplingWarning: "Temperature above 0 makes patches non-reproducible: the same finding may yield a different fix on each scan.",
     },
     integrations: {
       gitlab: "GitLab",

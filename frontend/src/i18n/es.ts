@@ -355,7 +355,6 @@ export const es: Dictionary = {
     llm: {
       endpointTitle: "Endpoint",
       modelTitle: "Modelo",
-      temperatureTitle: "Temperatura",
       ctxTitle: "Ventana de contexto",
       seedTitle: "Seed",
     },
@@ -370,6 +369,12 @@ export const es: Dictionary = {
         high: "Alta",
       },
       autoPublishTitle: "Confianza para publicar sin Draft",
+      samplingTitle: "Muestreo del LLM (este repo)",
+      samplingDesc: "Sobrescribe temperature / top-p del modelo para este repo. Dejá vacío para usar el default del despliegue.",
+      temperatureLabel: "Temperatura",
+      topPLabel: "Top-p",
+      samplingDefault: "default",
+      samplingWarning: "Una temperatura mayor a 0 hace los patches no reproducibles: el mismo hallazgo puede dar un fix distinto en cada scan.",
     },
     integrations: {
       gitlab: "GitLab",

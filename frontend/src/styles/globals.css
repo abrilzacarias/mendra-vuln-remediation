@@ -668,6 +668,82 @@ a.frow:hover { background: var(--surface); }
 .set .l b { font-weight: 500; }
 .set .l span { display: block; color: var(--muted); font-size: 12.5px; }
 
+/* sampling knobs — the two numeric overrides grouped into one panel (same
+   surface weight as .seg) so they read as a single control, not loose pills. */
+.nfgroup {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.nfdiv { align-self: stretch; width: 1px; background: var(--border); margin: 2px 0; }
+
+.nfld { display: flex; flex-direction: column; gap: 6px; }
+.nfld > .lab { text-transform: none; letter-spacing: 0; }
+.nfld input {
+  width: 92px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 13px;
+  text-align: center;
+}
+/* hide native steppers — they overlap the right-aligned value and clip it;
+   step still works via keyboard arrows. */
+.nfld input { -moz-appearance: textfield; appearance: textfield; }
+.nfld input::-webkit-outer-spin-button,
+.nfld input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.nfld input:hover:not(:disabled) { border-color: var(--hover-border); }
+.nfld input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.nfld input:disabled { opacity: 0.5; cursor: not-allowed; }
+.nfld input::placeholder {
+  color: var(--muted);
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-style: italic;
+  text-align: center;
+}
+
+/* read-only value — deliberately NOT styled like .fld so it doesn't look
+   editable: muted, dimmed, no input affordance. */
+.roval {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 140px;
+  cursor: default;
+  user-select: text;
+}
+
+/* inline callout — a soft warning banner (reused for the reproducibility note) */
+.callout {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 14px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--tag-warn-bd);
+  background: var(--tag-warn-bg);
+  color: var(--tag-warn-c);
+}
+.callout > svg { flex: none; margin-top: 1px; }
+
 /* integrations grid */
 .ig { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
 .ic-card {

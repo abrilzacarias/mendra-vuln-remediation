@@ -102,8 +102,10 @@ def propose_patch(
     responses become can_fix=false (RF-LLM-01: never let a parse failure become
     a published patch).
 
-    `options_override` is used by the ablation harness (scripts/evaluation) to
-    sweep temperature / top_p / num_ctx without touching the production path.
+    `options_override` overrides sampling options (temperature / top_p / num_ctx):
+    the ablation harness (scripts/evaluation) sweeps them, and the worker passes
+    a repo's per-repo sampling overrides through it. It wins over the settings
+    defaults in `inference_options`.
     `project_context` is the block from project_context.py; empty leaves the
     prompt byte-identical to the one without the feature.
     """
@@ -350,8 +352,8 @@ def inference_options(options_override: dict | None = None) -> dict:
     """Sampling options sent with every /api/chat call. Public so the eval
     manifest records exactly what the model ran with."""
     options = {
-        "temperature": 0,
-        "top_p": 0.1,
+        "temperature": settings.llm_temperature,
+        "top_p": settings.llm_top_p,
         "num_ctx": settings.llm_num_ctx,
         # Fixed seed for reproducibility (bug D fix). The eval harness can
         # override to measure sampling variance across seeds.

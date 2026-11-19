@@ -206,12 +206,15 @@ const repoConfig: RepositoryConfiguration = {
   min_engine_confidence: "MEDIUM",
   exclusion_paths: ["tests/fixtures/**", "docs/**"],
   excluded_rules: [],
+  llm_temperature: null,
+  llm_top_p: null,
 };
 
 const systemRuntime: SystemRuntime = {
   llm_endpoint: "http://localhost:11434",
   llm_model: "qwen2.5-coder:7b",
   llm_temperature: 0,
+  llm_top_p: 0.1,
   llm_num_ctx: 8192,
   llm_seed: 42,
   auto_publish_threshold: 0.9,

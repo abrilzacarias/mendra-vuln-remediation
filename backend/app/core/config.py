@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     # Canonical Chapter VI model (eval-v1): 14B, the Ollama `14b` tag.
     llm_model: str = "qwen2.5-coder:14b"
     llm_num_ctx: int = 8192
+    # Sampling knobs, overridable per deployment (LLM_TEMPERATURE / LLM_TOP_P)
+    # regardless of which model is loaded. Defaults are the eval-v1 validated
+    # values: temperature 0 (greedy) is what makes a finding yield the same
+    # patch on re-scan — raising it trades that reproducibility for sampling
+    # variance. Exposed as config so an operator on another setup can tune them
+    # without editing code.
+    llm_temperature: float = 0.0
+    llm_top_p: float = 0.1
     llm_timeout_seconds: int = 300
     # Fixed seed for sampling determinism (temperature=0 is only a necessary
     # condition — Qwen+Ollama can still produce different top-logits ties

@@ -260,6 +260,14 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
     # bigger model) without affecting other tenants.
     few_shot_n = (config.few_shot_count if config and config.few_shot_count is not None else 1)
     llm_model_for_repo = (config.model_override if config and config.model_override else None)
+    # Per-repo sampling overrides (NULL in config = keep the deployment default,
+    # so inference_options falls back to settings.llm_temperature/llm_top_p).
+    repo_sampling: dict = {}
+    if config:
+        if config.llm_temperature is not None:
+            repo_sampling["temperature"] = config.llm_temperature
+        if config.llm_top_p is not None:
+            repo_sampling["top_p"] = config.llm_top_p
     project_context_budget = (
         config.project_context_budget if config and config.project_context else None
     )
@@ -337,6 +345,7 @@ def _remediate_findings(scan_run_id: str, repository_id: str, repo_path: str) ->
                 few_shot_examples=few_shot_block(few_shot_n),
                 output_language=output_language,
                 model=llm_model_for_repo,
+                options_override=(repo_sampling or None),
                 project_context=project_ctx.text,
                 run_id=scan_run_id,
             )
