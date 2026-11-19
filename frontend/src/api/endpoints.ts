@@ -75,6 +75,10 @@ export const patchesApi = {
     ),
   ready: (id: string) =>
     api.post<{ status: string; mr_iid: number }>(`/api/v1/patches/${id}/ready`, {}),
+  close: (id: string) =>
+    api.post<{ status: string; mr_iid: number }>(`/api/v1/patches/${id}/close`, {}),
+  reopen: (id: string) =>
+    api.post<{ status: string; mr_iid: number }>(`/api/v1/patches/${id}/reopen`, {}),
 };
 
 export const pullRequestsApi = {

@@ -158,6 +158,51 @@ export function ReadyButton({ patchId, mrIid, onDone }: Props) {
   );
 }
 
+/** Turns an open MR down without merging (published → closed). The in-app
+ *  equivalent of GitLab's Close, so a Draft nobody wants can be discarded here. */
+export function CloseButton({ patchId, mrIid, onDone }: Props) {
+  const { t } = useI18n();
+  if (!useCanReview()) return <DisabledAction label={t("findingDetail.closeMr")} className="btn sm gh" />;
+  return (
+    <ActionButton
+      label={t("findingDetail.closeMr")}
+      busyLabel={t("findingDetail.closeMrInFlight")}
+      confirm={{
+        title: t("findingDetail.closeMrTitle", { iid: mrIid }),
+        body: t("findingDetail.closeMrConfirm", { iid: mrIid }),
+        confirmLabel: t("findingDetail.closeMr"),
+        tone: "danger",
+      }}
+      failText={t("findingDetail.closeMrFailed")}
+      run={() => patchesApi.close(patchId)}
+      onDone={onDone}
+      className="btn sm gh"
+    />
+  );
+}
+
+/** Reopens an MR that was closed (closed → published), the inverse of Close.
+ *  GitLab restores it as it was, so a Draft returns as a Draft. */
+export function ReopenButton({ patchId, mrIid, onDone }: Props) {
+  const { t } = useI18n();
+  if (!useCanReview()) return <DisabledAction label={t("findingDetail.reopenMr")} className="btn sm gh" />;
+  return (
+    <ActionButton
+      label={t("findingDetail.reopenMr")}
+      busyLabel={t("findingDetail.reopenMrInFlight")}
+      confirm={{
+        title: t("findingDetail.reopenMrTitle", { iid: mrIid }),
+        body: t("findingDetail.reopenMrConfirm", { iid: mrIid }),
+        confirmLabel: t("findingDetail.reopenMr"),
+      }}
+      failText={t("findingDetail.reopenMrFailed")}
+      run={() => patchesApi.reopen(patchId)}
+      onDone={onDone}
+      className="btn sm gh"
+    />
+  );
+}
+
 export function OverrideButton({ patchId, reason, onDone }: { patchId: string; reason: string | null; onDone: () => void }) {
   const { t } = useI18n();
   if (!useCanReview()) return <DisabledAction label={t("findingDetail.overrideOpen")} />;

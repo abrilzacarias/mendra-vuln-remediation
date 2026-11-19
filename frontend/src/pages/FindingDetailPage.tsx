@@ -5,7 +5,7 @@ import type { FindingDetail, PatchDetail } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { DiffView } from "../components/DiffView";
 import { useConfirm } from "../components/ConfirmDialog";
-import { DisabledAction, FalsePositiveButton, MergeButton, OverrideButton, ReadyButton, useCanReview } from "../components/PatchActionButtons";
+import { CloseButton, DisabledAction, FalsePositiveButton, MergeButton, OverrideButton, ReadyButton, ReopenButton, useCanReview } from "../components/PatchActionButtons";
 import { useI18n } from "../i18n";
 import { patchStateLabel, patchStateTag } from "../patchState";
 
@@ -368,12 +368,20 @@ function PatchActions({ patch, onDone }: { patch: PatchDetail; onDone: () => voi
           {patch.mr_draft
             ? <ReadyButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
             : <MergeButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />}
+          <CloseButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
           {viewPr(false)}
         </>
       );
     case "merged":
-    case "closed":
       return <>{viewPr(true)}</>;
+    case "closed":
+      if (mrIid === null) return null;
+      return (
+        <>
+          <ReopenButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
+          {viewPr(false)}
+        </>
+      );
     case "needs_review":
       return <ReviewActions patchId={patch.id} onDone={onDone} />;
     case "rejected":
