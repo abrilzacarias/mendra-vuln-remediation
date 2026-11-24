@@ -152,7 +152,6 @@ export type MetricsBreakdownRow = {
   // we never actually computed precision; the number is "originating rule
   // cleared", which is a proxy until Inc 6 provides labelled data.
   rule_cleared_proxy_pct: number;
-  tn_pct: number | null;
   syntactic_pct: number;
   functional_pct: number;
   median_time_seconds: number;

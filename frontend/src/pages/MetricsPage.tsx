@@ -48,17 +48,16 @@ export function MetricsPage() {
 
           <section className="kpis" aria-label="KPIs">
             {data.kpis
-              .filter((k) => k.key === "median_detection_to_pr" || k.key === "true_negative_rate")
+              .filter((k) => k.key === "median_detection_to_pr")
               .map((k) => <KpiCard key={k.key} k={k} />)}
           </section>
 
           <section className="card">
             <h2 style={{ marginBottom: 6 }}>{t("metrics.breakdown")}</h2>
             <div className="scroll">
-              <div className="tr h" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
+              <div className="tr h" style={{ gridTemplateColumns: "1.2fr repeat(4, 1fr)", minWidth: 620 }}>
                 <span>{t("metrics.headerType")}</span>
                 <span title={t("metrics.kpis.caption_rule_cleared_proxy_rate")}>{t("metrics.headerTp")}</span>
-                <span title={t("metrics.kpis.caption_true_negative_rate")}>{t("metrics.headerTn")}</span>
                 <span>{t("metrics.headerSyntax")}</span>
                 <span>{t("metrics.headerFunctional")}</span>
                 <span>{t("metrics.headerTime")}</span>
@@ -69,10 +68,9 @@ export function MetricsPage() {
                 </div>
               )}
               {data.breakdown.map((row) => (
-                <div key={row.engine} className="tr" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
+                <div key={row.engine} className="tr" style={{ gridTemplateColumns: "1.2fr repeat(4, 1fr)", minWidth: 620 }}>
                   <span style={{ fontWeight: 500 }}>{row.engine}</span>
                   <span className="mono">{formatPct(row.rule_cleared_proxy_pct, num)}</span>
-                  <span className="mono">{formatPct(row.tn_pct ?? null, num)}</span>
                   <span className="mono">{formatPct(row.syntactic_pct, num)}</span>
                   <span className="mono">{formatPct(row.functional_pct, num)}</span>
                   <span className="mono">{formatSeconds(row.median_time_seconds)}</span>

@@ -184,7 +184,6 @@ class MetricsBreakdownRow(BaseModel):
     # we can compute without human verdicts is "originating rule cleared",
     # not true positives in the precision sense.
     rule_cleared_proxy_pct: float
-    tn_pct: float | None = None
     syntactic_pct: float
     functional_pct: float
     median_time_seconds: float

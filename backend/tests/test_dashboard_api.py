@@ -378,7 +378,6 @@ def test_metrics_returns_five_kpis(client, seeded):
     # requires CVEfixes (Inc 6).
     assert keys == {
         "rule_cleared_proxy_rate",
-        "true_negative_rate",
         "syntactic_valid",
         "functional_adequate",
         "median_detection_to_pr",
@@ -390,10 +389,6 @@ def test_metrics_returns_five_kpis(client, seeded):
     # New: counts are reported alongside percentages
     assert syntactic["numerator"] == 2
     assert syntactic["denominator"] == 2
-    # true_negative_rate is honestly reported as "not computable yet"
-    tn = next(k for k in body["kpis"] if k["key"] == "true_negative_rate")
-    assert tn["value"] is None
-    assert "Inc 6" in (tn["note"] or "")
 
 
 def test_metrics_denominator_excludes_abstentions(client, seeded, db):
@@ -464,8 +459,6 @@ def test_metrics_breakdown_uses_renamed_proxy_field(client, seeded):
     for row in body["breakdown"]:
         assert "rule_cleared_proxy_pct" in row
         assert "tp_pct" not in row, "old field name should be gone"
-        # tn_pct is None (requires Inc 6), not 0.0
-        assert row.get("tn_pct") is None
 
 
 def test_cycle_time_anchors_at_scan_run_received_at(client, seeded, db):

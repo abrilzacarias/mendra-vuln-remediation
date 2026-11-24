@@ -307,13 +307,11 @@ export const es: Dictionary = {
     pending: "A la espera de datos etiquetados",
     kpis: {
       rule_cleared_proxy_rate: "Regla de origen resuelta",
-      true_negative_rate: "Verdaderos negativos",
       syntactic_valid: "Parches sintácticamente válidos",
       functional_adequate: "Parches funcionalmente adecuados",
       median_detection_to_pr: "Recepción → PR (mediana)",
       caption_rule_cleared_proxy_rate:
         "Proxy de precisión: la regla original deja de disparar sobre el parche. El true-positive real requiere veredicto humano (CVEfixes).",
-      caption_true_negative_rate: "Requiere un corpus etiquetado de código seguro (CVEfixes).",
       caption_syntactic_valid: "El parche compila. El denominador excluye abstenciones.",
       caption_functional_adequate:
         "Compila, la regla de origen se limpia y las pruebas no regresan. Denominador excluye abstenciones.",
@@ -322,7 +320,6 @@ export const es: Dictionary = {
     breakdown: "Desglose por tipo de análisis",
     headerType: "Tipo",
     headerTp: "Regla resuelta",
-    headerTn: "Verd. negativos",
     headerSyntax: "Sintaxis",
     headerFunctional: "Funcional",
     headerTime: "Tiempo",

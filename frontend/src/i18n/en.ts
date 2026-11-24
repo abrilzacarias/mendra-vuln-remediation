@@ -314,13 +314,11 @@ export const en = {
     pending: "Awaiting labelled data",
     kpis: {
       rule_cleared_proxy_rate: "Originating rule cleared",
-      true_negative_rate: "True negatives",
       syntactic_valid: "Syntactically valid patches",
       functional_adequate: "Functionally adequate patches",
       median_detection_to_pr: "Reception → PR (median)",
       caption_rule_cleared_proxy_rate:
         "Proxy for precision: the originating rule stops firing after the patch. True-positive rate requires human verdicts (CVEfixes).",
-      caption_true_negative_rate: "Requires a labelled corpus of safe code (CVEfixes).",
       caption_syntactic_valid: "Patch compiles. Denominator excludes abstentions.",
       caption_functional_adequate:
         "Compiles, originating rule clears, tests do not regress. Denominator excludes abstentions.",
@@ -329,7 +327,6 @@ export const en = {
     breakdown: "Breakdown by analysis type",
     headerType: "Type",
     headerTp: "Rule cleared",
-    headerTn: "True negatives",
     headerSyntax: "Syntax",
     headerFunctional: "Functional",
     headerTime: "Time",
