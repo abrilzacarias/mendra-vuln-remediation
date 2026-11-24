@@ -246,7 +246,7 @@ def _write_summary(out_dir: Path, configs: dict, cases: list[str], rows: list[di
     # compare apples to apples. The harness overrides SEMGREP_RULES=auto at
     # import time (see harness.py); we document that here.
     import os as _os
-    rules_used = _os.environ.get("SEMGREP_RULES", "p/owasp-top-ten (default)")
+    rules_used = _os.environ.get("SEMGREP_RULES", "p/default (default)")
 
     lines = []
     lines.append(f"# Sweep summary\n")
@@ -254,7 +254,7 @@ def _write_summary(out_dir: Path, configs: dict, cases: list[str], rows: list[di
     lines.append(f"- Cases: {len(cases)} — {', '.join(cases)}")
     lines.append(f"- Configs: {len(configs)}")
     lines.append(f"- Semgrep ruleset: `{rules_used}` "
-                 f"(production default is `p/owasp-top-ten`)")
+                 f"(production default is `p/default`)")
     lines.append(f"- Rates below use three-valued accounting: percentages "
                  f"are over VERIFIED runs only (None/not-run excluded).\n")
     lines.append("| config | detected | proposed | compiles | rule cleared | scope ok | tests pass | avg time |")

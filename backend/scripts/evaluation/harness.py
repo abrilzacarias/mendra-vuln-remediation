@@ -31,9 +31,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Default Semgrep to `auto` for the eval harness only. The production path
-# (settings.semgrep_rules → p/owasp-top-ten) stays as-is; we override it
-# here because the dev cases cover CWEs that OWASP's narrow OWASP Top 10
-# ruleset doesn't catch. `auto` lets Semgrep pick the right pack per file
+# (settings.semgrep_rules → p/default) stays as-is; we override it
+# here because the dev cases cover CWEs that a single fixed pack can
+# miss. `auto` lets Semgrep pick the right pack per file
 # and empirically catches 4 of 5 eval cases (all except cwe_22, which
 # needs a taint source — not a ruleset issue). The multi-ruleset engine
 # capability (whitespace-split, additive --config flags) stays in place

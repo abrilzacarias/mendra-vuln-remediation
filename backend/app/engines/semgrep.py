@@ -36,7 +36,7 @@ def run_semgrep(
     """
     repo_path = Path(repo_path)
 
-    # settings.semgrep_rules may be a single pack ("p/owasp-top-ten") or a
+    # settings.semgrep_rules may be a single pack ("p/default") or a
     # whitespace-separated list ("p/python p/javascript p/typescript") so a
     # polyglot repo can be scanned by multiple language packs in one call.
     # Semgrep's --config flag is additive when passed multiple times.
