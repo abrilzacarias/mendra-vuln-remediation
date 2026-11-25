@@ -7,6 +7,7 @@ from typing import Any
 import structlog
 
 from app.core.config import settings
+from app.core.cwe import cwe_display_name
 from app.models.finding import Finding, FindingEngine, FindingSeverity
 
 log = structlog.get_logger()
@@ -89,13 +90,14 @@ def parse_finding(
     extra = raw.get("extra", {})
     meta = extra.get("metadata", {})
 
+    cwe_id = _extract_cwe_id(meta)
     return Finding(
         scan_run_id=scan_run_id,
         repository_id=repository_id,
         engine=FindingEngine.semgrep,
         rule_id=raw.get("check_id", ""),
-        cwe_id=_extract_cwe_id(meta),
-        cwe_name=_extract_cwe_name(meta),
+        cwe_id=cwe_id,
+        cwe_name=_extract_cwe_name(meta) or cwe_display_name(cwe_id),
         severity=_normalize_severity(extra.get("severity", "INFO")),
         message=extra.get("message", ""),
         file_path=raw.get("path", ""),

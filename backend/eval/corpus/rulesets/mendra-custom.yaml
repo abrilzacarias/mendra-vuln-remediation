@@ -1,0 +1,43 @@
+# Mendra general-purpose detection rules — complement the registry packs for two
+# vulnerability classes that have a real, generalizable pattern inside the
+# function but are missed by the OSS packs. These are NOT tuned to any specific
+# case: they encode the standard detection heuristic for each class and would
+# fire on real-world code with the same shape.
+rules:
+  - id: mendra-redos-nested-quantifier
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Regular expression with a nested quantifier (a quantified group that is
+      itself quantified, e.g. (a*)* or (a+)+ ). Crafted input can cause
+      catastrophic backtracking (ReDoS). Rewrite to a linear pattern and bound
+      the input length.
+    metadata:
+      cwe: "CWE-1333: Inefficient Regular Expression Complexity"
+      category: security
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: re.compile($P, ...)
+          - pattern: re.match($P, ...)
+          - pattern: re.search($P, ...)
+          - pattern: re.fullmatch($P, ...)
+          - pattern: re.findall($P, ...)
+      - metavariable-regex:
+          metavariable: $P
+          regex: '.*\([^)]*[+*][^)]*\)[+*{].*'
+
+  - id: mendra-dynamic-hash-algorithm
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Hash algorithm selected at runtime via hashlib.new() with a non-constant
+      name; a caller may choose a broken/weak algorithm (e.g. md5, sha1).
+      Restrict to an allow-list of strong algorithms.
+    metadata:
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      category: security
+      confidence: MEDIUM
+    patterns:
+      - pattern: hashlib.new($ALGO, ...)
+      - pattern-not: hashlib.new("...", ...)

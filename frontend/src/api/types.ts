@@ -65,6 +65,7 @@ export type FindingListItem = {
   engine: "semgrep" | "trivy" | "gitleaks";
   rule_id: string;
   cwe_id: string | null;
+  cwe_name: string | null;
   severity: string;
   message: string;
   file_path: string;
@@ -76,6 +77,7 @@ export type FindingListItem = {
   fixed_version: string | null;
   created_at: string;
   detected_label: string;
+  remediation_skip_reason: string | null;
   patch: FindingPatchSummary;
 };
 
@@ -126,7 +128,6 @@ export type FindingDetail = FindingListItem & {
   scan_run_id: string;
   branch: string | null;
   false_positive: boolean;
-  cwe_name: string | null;
   code_snippet: string | null;
   code_snippet_start: number;
   history: EventLogEntry[];
@@ -151,7 +152,6 @@ export type MetricsBreakdownRow = {
   // we never actually computed precision; the number is "originating rule
   // cleared", which is a proxy until Inc 6 provides labelled data.
   rule_cleared_proxy_pct: number;
-  tn_pct: number | null;
   syntactic_pct: number;
   functional_pct: number;
   median_time_seconds: number;
@@ -206,6 +206,8 @@ export type ConnectedRepository = {
 
 export type SeverityThreshold = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
+export type EngineConfidence = "LOW" | "MEDIUM" | "HIGH";
+
 export type RepositoryConfiguration = {
   repository_id: string;
   scan_sast_enabled: boolean;
@@ -213,18 +215,31 @@ export type RepositoryConfiguration = {
   scan_on_push: boolean;
   scan_on_pr: boolean;
   severity_threshold: SeverityThreshold;
+  min_engine_confidence: EngineConfidence;
   exclusion_paths: string[];
   excluded_rules: string[];
   output_language: string;
   confidence_threshold: number | null;
+  project_context: boolean;
+  project_context_budget: number;
+  // null = this repo uses the deployment default sampling.
+  llm_temperature: number | null;
+  llm_top_p: number | null;
 };
 
 export type RepositoryConfigurationUpdate = Partial<Omit<RepositoryConfiguration, "repository_id">>;
+
+export type RepoCapabilities = {
+  access_level: number;
+  can_review: boolean;
+  can_configure: boolean;
+};
 
 export type SystemRuntime = {
   llm_endpoint: string;
   llm_model: string;
   llm_temperature: number;
+  llm_top_p: number;
   llm_num_ctx: number;
   llm_seed: number;
   auto_publish_threshold: number;

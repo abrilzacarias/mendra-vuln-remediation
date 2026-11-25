@@ -8,8 +8,8 @@
   "CWE-94": {
     "name": "Improper Control of Generation of Code (Code Injection)",
     "definition": "The product constructs all or part of a code segment using externally-influenced input, but does not neutralize or incorrectly neutralizes special elements that could modify the syntax or behavior of the intended code segment.",
-    "secure_pattern": "Never pass untrusted input to eval, exec or compile. For arithmetic, use ast.literal_eval or an explicit parser. For deserialization, use json.loads. If a dynamic dispatch is unavoidable, map the input to a function via an explicit dictionary and reject keys that are not in the map.",
-    "canonical_fix_shape": "Replace eval(user_input) with ast.literal_eval(user_input) for literals, or with a dictionary dispatch on allowed operations. Remove exec on user input entirely."
+    "secure_pattern": "Never pass untrusted input to eval, exec or compile. ast.literal_eval only parses literals (numbers, strings, lists) and raises on an arithmetic expression like '3 + 5', so it is NOT a drop-in for a calculator: when the function must evaluate arithmetic, walk a restricted ast tree that allows only numeric constants and the operators +,-,*,/ and unary minus. For deserialization use json.loads. If a dynamic dispatch is unavoidable, map the input to a callable via an explicit dictionary and reject keys that are not in the map.",
+    "canonical_fix_shape": "Replace eval(expr). If the unit evaluates arithmetic, do NOT substitute ast.literal_eval (it rejects '3 + 5'). Parse and walk the tree instead: node = ast.parse(expr, mode='eval').body; recursively return node.value for an ast.Constant that is an int/float; for an ast.BinOp dispatch on isinstance(node.op, ast.Add|ast.Sub|ast.Mult|ast.Div) and combine the two operands with +,-,*,/; for an ast.UnaryOp with ast.USub negate; raise ValueError on any ast.Name, ast.Call or ast.Attribute. Only the 'ast' import is needed. Make the walk EXHAUSTIVE: end every branch by raising ValueError for any node type or operator you did not explicitly allow — never fall through and return None (a missed operator like ** must raise, not slip past). For non-arithmetic cases, dispatch through an explicit dict of allowed callables; remove exec on user input entirely."
   },
   "CWE-79": {
     "name": "Cross-site Scripting (XSS)",
@@ -50,8 +50,8 @@
   "CWE-918": {
     "name": "Server-Side Request Forgery (SSRF)",
     "definition": "The web server receives a URL or similar request from an upstream component and retrieves the contents of this URL, but does not sufficiently ensure that the request is being sent to the expected destination.",
-    "secure_pattern": "Validate URLs against an allow-list of hosts/schemes. Reject private IP ranges and loopback addresses. Resolve the hostname once and pin to that address for the request.",
-    "canonical_fix_shape": "Before requests.get(user_url), parse the URL, check scheme in {http, https}, resolve the host, verify it is not in private ranges (10/8, 172.16/12, 192.168/16, 127/8, ::1)."
+    "secure_pattern": "Validate the URL's host against an allow-list of permitted hostnames, and reject internal/loopback/private hostnames. Compare the hostname directly as a string (and against any allow-list or internal-pattern constants already present in the unit); do NOT resolve it to an IP — a self-contained hostname check needs no network and cannot be defeated by a failed lookup.",
+    "canonical_fix_shape": "Parse the URL with urlparse; require scheme in {http, https}; check parsed_url.hostname against the unit's allow-list of permitted hosts (e.g. an ALLOWED_*_DOMAINS list) and reject anything not in it; also reject hostnames matching the unit's internal/loopback patterns. Do NOT resolve the host to an IP (no DNS) — match the hostname directly so the fix works offline. Raise ValueError on rejection."
   },
   "CWE-287": {
     "name": "Improper Authentication",
@@ -94,5 +94,59 @@
     "definition": "The web application does not, or can not, sufficiently verify whether a well-formed, valid, consistent request was intentionally provided by the user who submitted the request.",
     "secure_pattern": "Use the framework's CSRF middleware with a per-session token. For API endpoints that must stay stateless, require a non-cookie credential (Authorization header + SameSite=Strict cookies).",
     "canonical_fix_shape": "Enable the framework's CSRF middleware. For custom forms, include the csrf_token and verify it on the server before processing the request."
+  },
+  "CWE-74": {
+    "name": "Improper Neutralization of Special Elements in Output Used by a Downstream Component (Injection)",
+    "definition": "The product builds all or part of a command, query or data structure from externally-influenced input but does not neutralize special elements that change how a downstream component parses or interprets it.",
+    "secure_pattern": "Keep untrusted data as data: hand it to the downstream component through a parameterized or structured interface (bind parameters, argument lists, structured APIs) instead of concatenating it into the text that component parses. When concatenation is unavoidable, neutralize the input with the escaper that matches that exact sink.",
+    "canonical_fix_shape": "Replace string concatenation into the downstream syntax with the component's parameterized API, or escape the input with the sink-specific encoder before it is embedded."
+  },
+  "CWE-77": {
+    "name": "Improper Neutralization of Special Elements used in a Command (Command Injection)",
+    "definition": "The product builds all or part of a command from externally-influenced input but does not neutralize special elements that could change the intended command when it reaches a downstream component.",
+    "secure_pattern": "Pass arguments as a list to an API that does not spawn a shell (shell=False); never build a command string from user input. If the program to run is user-selected, map the input through an allow-list of permitted commands and reject anything else. If a shell is truly unavoidable, quote every argument with shlex.quote.",
+    "canonical_fix_shape": "Replace os.system(cmd_str) or a subprocess call with shell=True with subprocess.run([prog, arg1, arg2], shell=False, check=True); validate a user-chosen program against an allow-list before running it."
+  },
+  "CWE-95": {
+    "name": "Improper Neutralization of Directives in Dynamically Evaluated Code (Eval Injection)",
+    "definition": "The product uses externally-influenced input in a dynamic evaluation call such as eval, exec or compile without neutralizing code syntax, so the input can run as code.",
+    "secure_pattern": "Never pass untrusted input to eval, exec or compile. Parse data literals with ast.literal_eval. When the function must evaluate arithmetic or expressions, walk an ast parse tree and allow only a fixed set of node and operator types so valid expressions still work, or dispatch the input through an explicit allow-list mapping to safe callables.",
+    "canonical_fix_shape": "Replace eval(expr). If the unit evaluates arithmetic, do NOT substitute ast.literal_eval (it rejects '3 + 5'). Parse and walk the tree instead: node = ast.parse(expr, mode='eval').body; recursively return node.value for an ast.Constant that is an int/float; for an ast.BinOp dispatch on isinstance(node.op, ast.Add|ast.Sub|ast.Mult|ast.Div) and combine the operands with +,-,*,/; for an ast.UnaryOp with ast.USub negate; raise ValueError on any ast.Name, ast.Call or ast.Attribute. Only the 'ast' import is needed. Make the walk EXHAUSTIVE: end every branch by raising ValueError for any node type or operator you did not explicitly allow — never fall through and return None (a missed operator like ** must raise, not slip past). For non-arithmetic cases, dispatch through an explicit dict of allowed callables; remove exec on user input entirely."
+  },
+  "CWE-347": {
+    "name": "Improper Verification of Cryptographic Signature",
+    "definition": "The product does not verify, or verifies incorrectly, the cryptographic signature of data, so forged or tampered data can be accepted as authentic.",
+    "secure_pattern": "Verify the signature before trusting the payload, using the library's verify call that raises on mismatch. Compare MACs with a constant-time function (hmac.compare_digest). Pin the expected algorithm and reject a caller-supplied or 'none' algorithm. Never read a token's claims before its signature is verified.",
+    "canonical_fix_shape": "Replace a bare decode or parse with an explicit verification: hmac.compare_digest(expected, computed) for HMACs; jwt.decode(token, key, algorithms=[FIXED_ALG]); or public_key.verify(sig, data, ...) inside a try/except that rejects on an invalid-signature error."
+  },
+  "CWE-601": {
+    "name": "URL Redirection to Untrusted Site (Open Redirect)",
+    "definition": "The product takes a user-controlled input that specifies a link to an external site and uses it in a redirect, letting an attacker send users to a malicious destination.",
+    "secure_pattern": "Do not redirect to a raw user-supplied URL. Redirect only to paths inside your own application, or check the target against an allow-list of permitted hosts. Treat a target as external unless it is a site-relative path with no scheme and no host, and reject scheme-relative (//) and backslash tricks.",
+    "canonical_fix_shape": "Before redirecting, parse the target and require an empty scheme and netloc (a site-relative path) or a host that is in the allow-list; otherwise redirect to a safe default path."
+  },
+  "CWE-770": {
+    "name": "Allocation of Resources Without Limits or Throttling",
+    "definition": "The product allocates memory or another reusable resource on behalf of an actor without limiting how large or how many, allowing resource exhaustion.",
+    "secure_pattern": "Bound everything that scales with input: cap body, file and payload sizes, limit counts and loop iterations, set timeouts, and reject oversized input before allocating. Stream large data instead of reading it whole into memory.",
+    "canonical_fix_shape": "Add an explicit limit check before the allocation: verify len(data) <= MAX, pass a maximum size or count to the reader, or enforce a timeout, and raise or return an error when the input exceeds the cap."
+  },
+  "CWE-863": {
+    "name": "Incorrect Authorization",
+    "definition": "The product performs an authorization check when an actor tries to access a resource or action, but performs it incorrectly, so the wrong actors are granted access.",
+    "secure_pattern": "Check that the authenticated actor is authorized for the specific resource and action, not merely that they are authenticated. Compare against the resource owner or its ACL, enforce the role or permission on the exact object, and deny by default.",
+    "canonical_fix_shape": "Bind the actor to the resource in the check: if resource.owner_id != current_user.id and not current_user.is_admin: deny. Replace an authentication-only or role-only check with an ownership or per-object permission check."
+  },
+  "CWE-915": {
+    "name": "Improperly Controlled Modification of Dynamically-Determined Object Attributes (Mass Assignment)",
+    "definition": "The product lets externally-influenced input choose which object attributes are modified without controlling which attributes may be set, so an attacker can write fields that were not meant to be writable.",
+    "secure_pattern": "Bind only an explicit allow-list of fields from untrusted input; never iterate attacker-controlled keys with setattr or a dict update onto a privileged object. Keep sensitive attributes such as role, is_admin, price or id out of the writable set.",
+    "canonical_fix_shape": "Replace a blanket loop like for k, v in data.items(): setattr(obj, k, v) (or obj.__dict__.update(data)) with assignment of a fixed allow-list: for k in ALLOWED: if k in data: setattr(obj, k, data[k])."
+  },
+  "CWE-1333": {
+    "name": "Inefficient Regular Expression Complexity (ReDoS)",
+    "definition": "The product uses a regular expression whose worst-case matching time is exponential or high-order polynomial in the input length, so crafted input causes catastrophic backtracking and denial of service.",
+    "secure_pattern": "Avoid nested or ambiguous quantifiers such as (a+)+, (.*)* or overlapping alternations. Rewrite the pattern to match in linear time, anchor it, and cap the input length before matching. For untrusted input prefer a non-backtracking approach (atomic or possessive groups where available, or a small hand-written parser).",
+    "canonical_fix_shape": "Rewrite the pattern to remove nested quantifiers and ambiguous overlap, bound len(input) before re.match, and make quantifiers specific instead of greedy-over-greedy."
   }
 }

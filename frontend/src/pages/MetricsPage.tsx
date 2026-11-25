@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { metricsApi } from "../api/endpoints";
 import type { KpiValue, MetricsResponse } from "../api/types";
@@ -44,17 +44,20 @@ export function MetricsPage() {
 
       {status === "ok" && data && (
         <>
+          <GateFunnel kpis={data.kpis} />
+
           <section className="kpis" aria-label="KPIs">
-            {data.kpis.map((k) => <KpiCard key={k.key} k={k} />)}
+            {data.kpis
+              .filter((k) => k.key === "median_detection_to_pr")
+              .map((k) => <KpiCard key={k.key} k={k} />)}
           </section>
 
           <section className="card">
             <h2 style={{ marginBottom: 6 }}>{t("metrics.breakdown")}</h2>
             <div className="scroll">
-              <div className="tr h" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
+              <div className="tr h" style={{ gridTemplateColumns: "1.2fr repeat(4, 1fr)", minWidth: 620 }}>
                 <span>{t("metrics.headerType")}</span>
                 <span title={t("metrics.kpis.caption_rule_cleared_proxy_rate")}>{t("metrics.headerTp")}</span>
-                <span title={t("metrics.kpis.caption_true_negative_rate")}>{t("metrics.headerTn")}</span>
                 <span>{t("metrics.headerSyntax")}</span>
                 <span>{t("metrics.headerFunctional")}</span>
                 <span>{t("metrics.headerTime")}</span>
@@ -65,10 +68,9 @@ export function MetricsPage() {
                 </div>
               )}
               {data.breakdown.map((row) => (
-                <div key={row.engine} className="tr" style={{ gridTemplateColumns: "1.2fr repeat(5, 1fr)", minWidth: 620 }}>
+                <div key={row.engine} className="tr" style={{ gridTemplateColumns: "1.2fr repeat(4, 1fr)", minWidth: 620 }}>
                   <span style={{ fontWeight: 500 }}>{row.engine}</span>
                   <span className="mono">{formatPct(row.rule_cleared_proxy_pct, num)}</span>
-                  <span className="mono">{formatPct(row.tn_pct ?? null, num)}</span>
                   <span className="mono">{formatPct(row.syntactic_pct, num)}</span>
                   <span className="mono">{formatPct(row.functional_pct, num)}</span>
                   <span className="mono">{formatSeconds(row.median_time_seconds)}</span>
@@ -83,6 +85,52 @@ export function MetricsPage() {
   );
 }
 
+const Chevron = (
+  <svg className="ar" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m9 6 6 6-6 6" />
+  </svg>
+);
+
+// RF-VAL-01 (compile) → GATE-02 (originating rule re-run) → test pass. The gates
+// run in this fixed order; the final gate is the published-patch outcome.
+const GATES = [
+  { key: "syntactic_valid", labelKey: "metrics.gateCompiles" },
+  { key: "rule_cleared_proxy_rate", labelKey: "metrics.gateRuleCleared" },
+  { key: "functional_adequate", labelKey: "metrics.gateFunctional" },
+] as const;
+
+function GateFunnel({ kpis }: { kpis: KpiValue[] }) {
+  const { t, num } = useI18n();
+  const byKey = (key: string) => kpis.find((k) => k.key === key);
+  return (
+    <section className="card" aria-label={t("metrics.gatesTitle")}>
+      <h2 style={{ marginBottom: 4 }}>{t("metrics.gatesTitle")}</h2>
+      <p className="mu" style={{ fontSize: 12.5, marginBottom: 14, maxWidth: 640 }}>{t("metrics.gatesCaption")}</p>
+      <div className="gates">
+        {GATES.map((g, i) => {
+          const k = byKey(g.key);
+          const pct = !k || k.value === null ? "—" : `${num(k.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+          const counts =
+            k && typeof k.numerator === "number" && typeof k.denominator === "number" && k.denominator > 0
+              ? `${k.numerator} / ${k.denominator}`
+              : null;
+          const isOut = i === GATES.length - 1;
+          return (
+            <Fragment key={g.key}>
+              <div className={`gate${isOut ? " out" : ""}`} title={k?.note || t(`metrics.kpis.caption_${g.key}`)}>
+                <span className="gl">{t(g.labelKey)}</span>
+                <b>{pct}</b>
+                {counts && <span className="gf">{counts}</span>}
+              </div>
+              {i < GATES.length - 1 && Chevron}
+            </Fragment>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function KpiCard({ k }: { k: KpiValue }) {
   const { t, num } = useI18n();
   const label = t(`metrics.kpis.${k.key}`);
@@ -90,12 +138,12 @@ function KpiCard({ k }: { k: KpiValue }) {
   // Prefer the backend's own `note` when present (it carries the authoritative
   // denominator explanation); fall back to the i18n caption.
   const caption = k.note || captionFromDict;
-  // null means "metric is not computable yet" — render as "—" instead of 0%.
-  const value = k.value === null
+  const pending = k.value === null;
+  const value = pending
     ? "—"
     : k.unit === "percent"
-      ? `${num(k.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
-      : formatSeconds(k.value);
+      ? `${num(k.value as number, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+      : formatSeconds(k.value as number);
   const counts =
     typeof k.numerator === "number" && typeof k.denominator === "number" && k.denominator > 0
       ? `${k.numerator} / ${k.denominator}`
@@ -104,7 +152,9 @@ function KpiCard({ k }: { k: KpiValue }) {
     <div className="card kpi">
       <span className="lab" title={caption} style={{ cursor: "help" }}>{label}</span>
       <span className="big mono">{value}</span>
-      {counts && <span className="mu mono" style={{ fontSize: 11 }}>{counts}</span>}
+      {pending
+        ? <span className="tag t-no" style={{ alignSelf: "flex-start", fontSize: 11 }}>{t("metrics.pending")}</span>
+        : counts && <span className="mu mono" style={{ fontSize: 11 }}>{counts}</span>}
     </div>
   );
 }

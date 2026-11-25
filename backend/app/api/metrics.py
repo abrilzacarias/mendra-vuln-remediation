@@ -65,9 +65,9 @@ def get_metrics(
         breakdown=breakdown,
         sample_size=sample_size,
         note=(
-            "Verdaderos positivos y verdaderos negativos requieren veredicto humano "
-            "(Inc 6, CVEfixes). Hasta entonces, los valores se derivan de los parches "
-            "cuyo PR fue aceptado o descartado."
+            "La regla de origen resuelta es un proxy de detección: mide la "
+            "proporción de parches cuya regla deja de disparar tras la corrección, "
+            "no una precisión validada contra un oráculo externo."
         ),
     )
 
@@ -144,18 +144,6 @@ def _compute_kpis(patches: list[Patch]) -> list[KpiValue]:
                 "proxy — no un true-positive rate en sentido estricto. Requiere "
                 "veredicto humano (Inc 6, CVEfixes) para transformarse en "
                 "precisión real."
-            ),
-        ),
-        # Explicitly marked as "no data yet" rather than 0 — rendering 0% for
-        # a metric we literally cannot compute would be misleading.
-        KpiValue(
-            key="true_negative_rate",
-            label="Verdaderos negativos (requiere Inc 6)",
-            value=None,
-            unit="percent",
-            note=(
-                "Requiere un conjunto etiquetado con código seguro (CVEfixes). "
-                "Se poblará cuando Inc 6 agregue el evaluador."
             ),
         ),
         KpiValue(
@@ -261,7 +249,6 @@ def _compute_breakdown(patches: list[Patch]) -> list[MetricsBreakdownRow]:
             MetricsBreakdownRow(
                 engine=engine,
                 rule_cleared_proxy_pct=round(proxy, 1),
-                tn_pct=None,  # requires CVEfixes (Inc 6)
                 syntactic_pct=round(syntactic, 1),
                 functional_pct=round(functional, 1),
                 median_time_seconds=median_time,
@@ -282,7 +269,6 @@ def _empty_kpis() -> list[KpiValue]:
         )
     return [
         _empty("rule_cleared_proxy_rate", "Regla de origen resuelta (proxy)"),
-        _empty("true_negative_rate", "Verdaderos negativos (requiere Inc 6)"),
         _empty("syntactic_valid", "Parches sintácticamente válidos"),
         _empty("functional_adequate", "Parches funcionalmente adecuados"),
         _empty("median_detection_to_pr", "Recepción → PR (mediana)", unit="seconds"),

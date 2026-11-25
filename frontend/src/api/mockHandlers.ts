@@ -90,6 +90,7 @@ const makeFinding = (i: number): FindingDetail => ({
   fixed_version: i === 3 ? "4.17.21" : null,
   created_at: new Date(Date.now() - (i + 1) * 86400000 * 2).toISOString(),
   detected_label: ["SQL Injection", "Hardcoded Secret", "Path Traversal", "Prototype Pollution", "Hardcoded Secret"][i],
+  remediation_skip_reason: i === 2 ? "low_confidence" : null,
   patch: {
     state: (["proposed", "published", "none", "validated", "discarded"] as const)[i],
     mr_iid: i === 1 ? 42 : null,
@@ -190,8 +191,8 @@ const metrics: MetricsResponse = {
     { key: "median_time", label: "Median detection → PR", value: 182, unit: "seconds" },
   ],
   breakdown: [
-    { engine: "semgrep", rule_cleared_proxy_pct: 0.88, tn_pct: null, syntactic_pct: 0.96, functional_pct: 0.83, median_time_seconds: 165, sample_size: 28 },
-    { engine: "trivy", rule_cleared_proxy_pct: 0.82, tn_pct: null, syntactic_pct: 0.93, functional_pct: 0.78, median_time_seconds: 210, sample_size: 15 },
+    { engine: "semgrep", rule_cleared_proxy_pct: 0.88, syntactic_pct: 0.96, functional_pct: 0.83, median_time_seconds: 165, sample_size: 28 },
+    { engine: "trivy", rule_cleared_proxy_pct: 0.82, syntactic_pct: 0.93, functional_pct: 0.78, median_time_seconds: 210, sample_size: 15 },
   ],
 };
 
@@ -202,16 +203,22 @@ const repoConfig: RepositoryConfiguration = {
   scan_on_push: true,
   scan_on_pr: true,
   severity_threshold: "MEDIUM",
+  min_engine_confidence: "MEDIUM",
   exclusion_paths: ["tests/fixtures/**", "docs/**"],
   excluded_rules: [],
   output_language: "python",
   confidence_threshold: null,
+  project_context: false,
+  project_context_budget: 1024,
+  llm_temperature: null,
+  llm_top_p: null,
 };
 
 const systemRuntime: SystemRuntime = {
   llm_endpoint: "http://localhost:11434",
   llm_model: "qwen2.5-coder:7b",
   llm_temperature: 0,
+  llm_top_p: 0.1,
   llm_num_ctx: 8192,
   llm_seed: 42,
   auto_publish_threshold: 0.9,

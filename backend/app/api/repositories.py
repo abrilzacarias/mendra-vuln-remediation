@@ -25,6 +25,11 @@ from app.api.auth import current_user
 from app.api.dashboard import _provider_from_url
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.gitlab_access import (
+    CONFIGURE_LEVEL,
+    REVIEW_LEVEL,
+    gitlab_access_level,
+)
 from app.core.gitlab_oauth import fresh_access_token
 from app.models.repository import Repository
 from app.models.user import User
@@ -33,6 +38,7 @@ from app.schemas.repositories import (
     ConnectedRepositoriesResponse,
     ConnectedRepository,
     GitLabAccessibleRepo,
+    RepoCapabilities,
 )
 
 log = structlog.get_logger()
@@ -186,6 +192,30 @@ def disconnect_repository(
     db.commit()
     log.info("repository.disconnected", repo_id=repository_id, user_id=user.id)
     return None
+
+
+@router.get("/repositories/{repository_id}/capabilities", response_model=RepoCapabilities)
+def repository_capabilities(
+    repository_id: str,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """What the current user may do on this repo, from their GitLab access level.
+    Drives UI gating; the mutation endpoints enforce the same thresholds."""
+    repo = db.get(Repository, repository_id)
+    if not repo:
+        raise HTTPException(404, "Repository not found")
+    # No GitLab link → nothing to inherit; treat as fully capable (see
+    # assert_repo_access). Otherwise ask GitLab with the user's own token.
+    from app.core.gitlab_access import OWNER
+    level = OWNER if repo.gitlab_project_id is None else gitlab_access_level(
+        user, repo.gitlab_project_id, db
+    )
+    return RepoCapabilities(
+        access_level=level,
+        can_review=level >= REVIEW_LEVEL,
+        can_configure=level >= CONFIGURE_LEVEL,
+    )
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

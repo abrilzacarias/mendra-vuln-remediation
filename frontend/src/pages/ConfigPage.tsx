@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { settingsApi } from "../api/endpoints";
 import type {
+  EngineConfidence,
   RepositoryConfiguration,
   RepositoryConfigurationUpdate,
   SeverityThreshold,
@@ -14,6 +15,7 @@ import { useRepos } from "../repos/RepoContext";
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 const SEVERITY_LEVELS: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+const CONFIDENCE_LEVELS: EngineConfidence[] = ["LOW", "MEDIUM", "HIGH"];
 const LANGUAGE_OPTIONS = ["python", "javascript", "typescript", "java", "go", "ruby", "other"];
 
 export function ConfigPage() {
@@ -90,6 +92,9 @@ function RepoConfigSections({ repositoryId }: { repositoryId: string }) {
 
 function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfiguration; repositoryId: string }) {
   const { t } = useI18n();
+  const canConfigure = useRepos().capabilities?.can_configure ?? false;
+  const runtime = useAsync<SystemRuntime>(() => settingsApi.getSystemRuntime(), []);
+  const defaults = runtime.status === "ok" ? runtime.data : null;
   const [draft, setDraft] = useState<RepositoryConfiguration>(initial);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -115,10 +120,13 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
       scan_on_push: draft.scan_on_push,
       scan_on_pr: draft.scan_on_pr,
       severity_threshold: draft.severity_threshold,
+      min_engine_confidence: draft.min_engine_confidence,
       exclusion_paths: draft.exclusion_paths,
       excluded_rules: draft.excluded_rules,
       output_language: draft.output_language,
       confidence_threshold: draft.confidence_threshold,
+      llm_temperature: draft.llm_temperature,
+      llm_top_p: draft.llm_top_p,
     };
     setSaveState("saving");
     setSaveError(null);
@@ -187,6 +195,26 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
           </div>
         </div>
 
+        <div className="set">
+          <div className="l">
+            <b>{t("config.policy.confidenceTitle")}</b>
+            <span>{t("config.policy.confidenceDesc")}</span>
+          </div>
+          <div className="seg" role="group" aria-label={t("config.policy.confidenceTitle")}>
+            {CONFIDENCE_LEVELS.map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={draft.min_engine_confidence === lvl ? "on" : ""}
+                aria-pressed={draft.min_engine_confidence === lvl}
+                onClick={() => patch("min_engine_confidence", lvl)}
+              >
+                {t(`config.policy.confidence.${lvl.toLowerCase()}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="set" style={{ marginTop: 14 }}>
           <div className="l">
             <b>{t("config.policy.outputLanguageTitle")}</b>
@@ -226,12 +254,76 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
             style={{ minWidth: 80, maxWidth: 100 }}
           />
         </div>
+
+        <div className="set" style={{ alignItems: "flex-start", marginTop: 14 }}>
+          <div className="l">
+            <b>{t("config.policy.samplingTitle")}</b>
+            <span>{t("config.policy.samplingDesc")}</span>
+          </div>
+          <div className="nfgroup">
+            <NumberOverride
+              label={t("config.policy.temperatureLabel")}
+              value={draft.llm_temperature}
+              min={0} max={2} step={0.1}
+              placeholder={defaults ? defaults.llm_temperature.toString() : t("config.policy.samplingDefault")}
+              disabled={!canConfigure}
+              onChange={(v) => patch("llm_temperature", v)}
+            />
+            <span className="nfdiv" aria-hidden="true" />
+            <NumberOverride
+              label={t("config.policy.topPLabel")}
+              value={draft.llm_top_p}
+              min={0} max={1} step={0.05}
+              placeholder={defaults ? defaults.llm_top_p.toString() : t("config.policy.samplingDefault")}
+              disabled={!canConfigure}
+              onChange={(v) => patch("llm_top_p", v)}
+            />
+          </div>
+        </div>
+        {(draft.llm_temperature ?? 0) > 0 && (
+          <div className="callout" role="note">
+            <WarnIcon />
+            <span>{t("config.policy.samplingWarning")}</span>
+          </div>
+        )}
       </section>
 
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <SaveBar dirty={dirty} state={saveState} error={saveError} onSave={onSave} />
+        <SaveBar dirty={dirty} state={saveState} error={saveError} onSave={onSave} canConfigure={canConfigure} />
       </div>
     </>
+  );
+}
+
+function NumberOverride({ label, value, min, max, step, placeholder, disabled, onChange }:
+  { label: string; value: number | null; min: number; max: number; step: number;
+    placeholder: string; disabled: boolean; onChange: (v: number | null) => void }) {
+  // Empty input = null = fall back to the deployment default (no override).
+  return (
+    <label className="nfld">
+      <span className="lab">{label}</span>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={value ?? ""}
+        placeholder={placeholder}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
+      />
+    </label>
+  );
+}
+
+function WarnIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
   );
 }
 
@@ -310,13 +402,16 @@ function ExcludedPathsEditor({ paths, onChange }: { paths: string[]; onChange: (
   );
 }
 
-function SaveBar({ dirty, state, error, onSave }:
-  { dirty: boolean; state: SaveState; error: string | null; onSave: () => void }) {
+function SaveBar({ dirty, state, error, onSave, canConfigure }:
+  { dirty: boolean; state: SaveState; error: string | null; onSave: () => void; canConfigure: boolean }) {
   const { t } = useI18n();
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      {state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
-      {state === "error" && (
+      {!canConfigure && (
+        <span className="mu" style={{ fontSize: 12 }}>{t("config.noConfigureAccess")}</span>
+      )}
+      {canConfigure && state === "saved" && <span className="mu" style={{ fontSize: 12 }}>{t("config.saved")}</span>}
+      {canConfigure && state === "error" && (
         <span style={{ color: "var(--error-text)", fontSize: 12 }} title={error ?? ""}>
           {t("config.saveError")}
         </span>
@@ -325,7 +420,8 @@ function SaveBar({ dirty, state, error, onSave }:
         type="button"
         className="btn pri"
         onClick={onSave}
-        disabled={!dirty || state === "saving"}
+        disabled={!canConfigure || !dirty || state === "saving"}
+        title={canConfigure ? undefined : t("config.noConfigureAccess")}
       >
         {state === "saving" ? t("config.saving") : t("config.save")}
       </button>
@@ -351,7 +447,6 @@ function SystemSections() {
         <h2 id="h-llm" style={{ fontSize: 16, marginBottom: 6 }}>{t("config.section.llm")}</h2>
         <ReadonlyRow label={t("config.llm.endpointTitle")} value={data.llm_endpoint} />
         <ReadonlyRow label={t("config.llm.modelTitle")} value={data.llm_model} />
-        <ReadonlyRow label={t("config.llm.temperatureTitle")} value={data.llm_temperature.toString()} />
         <ReadonlyRow label={t("config.llm.ctxTitle")} value={`${data.llm_num_ctx} tokens`} />
         <ReadonlyRow label={t("config.llm.seedTitle")} value={data.llm_seed.toString()} />
         <ReadonlyRow label={t("config.policy.autoPublishTitle")} value={data.auto_publish_threshold.toFixed(2)} />
@@ -377,7 +472,7 @@ function ReadonlyRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="set">
       <div className="l"><b>{label}</b></div>
-      <span className="fld mono" style={{ minWidth: 140 }}>{value}</span>
+      <span className="roval mono">{value}</span>
     </div>
   );
 }
@@ -390,10 +485,13 @@ function shallowEqual(a: RepositoryConfiguration, b: RepositoryConfiguration): b
   if (a.scan_on_push !== b.scan_on_push) return false;
   if (a.scan_on_pr !== b.scan_on_pr) return false;
   if (a.severity_threshold !== b.severity_threshold) return false;
+  if (a.min_engine_confidence !== b.min_engine_confidence) return false;
   if (!arrayEqual(a.exclusion_paths, b.exclusion_paths)) return false;
   if (!arrayEqual(a.excluded_rules, b.excluded_rules)) return false;
   if (a.output_language !== b.output_language) return false;
   if (a.confidence_threshold !== b.confidence_threshold) return false;
+  if (a.llm_temperature !== b.llm_temperature) return false;
+  if (a.llm_top_p !== b.llm_top_p) return false;
   return true;
 }
 

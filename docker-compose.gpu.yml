@@ -1,0 +1,18 @@
+# Optional override: lets the worker read GPU memory with nvidia-smi so each
+# LLM invocation logs its VRAM peak (app/remediation/vram.py). Ollama runs on
+# the host, not here; the worker only gets the `utility` capability (nvidia-smi),
+# never compute. Kept out of docker-compose.yml so the stack still starts on
+# machines without an NVIDIA runtime — there the VRAM fields are just null.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  worker:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility]

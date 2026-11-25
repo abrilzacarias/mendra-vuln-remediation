@@ -27,10 +27,18 @@ class TargetUnit:
     text: str
     start_line: int  # 1-indexed, inclusive
     end_line: int    # 1-indexed, inclusive
+    # ast | bracket | line_window | manifest. `line_window` means no logical
+    # unit enclosed the finding and ±20 lines were sent instead.
+    kind: str = ""
 
 
 class ContextTooLarge(Exception):
-    """Raised when the extracted unit exceeds the model's context window (R6)."""
+    """Raised when the extracted unit exceeds the model's context window (R6).
+    Carries the unit so telemetry can count the tokens it would have needed."""
+
+    def __init__(self, message: str, unit: TargetUnit | None = None) -> None:
+        super().__init__(message)
+        self.unit = unit
 
 
 def apply_patch(original: str, fixed_unit: str, start_line: int, end_line: int) -> str:
@@ -213,7 +221,7 @@ def extract_target_unit(
     line_count = unit.text.count("\n") + 1
     if line_count > max_lines:
         raise ContextTooLarge(
-            f"Target unit has {line_count} lines, exceeds max_lines={max_lines}"
+            f"Target unit has {line_count} lines, exceeds max_lines={max_lines}", unit=unit
         )
 
     log.info("context.extracted", file=finding.file_path, lines=line_count,
@@ -249,6 +257,7 @@ def _python_unit(source: str, start_line: int, end_line: int) -> TargetUnit | No
         text="".join(lines[start_idx:end_idx]),
         start_line=smallest.lineno,
         end_line=end_idx,
+        kind="ast",
     )
 
 
@@ -281,6 +290,7 @@ def _bracket_unit(source: str, start_line: int, end_line: int) -> TargetUnit | N
         text="".join(lines[unit_start:unit_end]),
         start_line=unit_start + 1,
         end_line=unit_end,
+        kind="bracket",
     )
 
 
@@ -295,6 +305,7 @@ def _line_window(source: str, start_line: int, end_line: int, pad: int) -> Targe
         text="".join(lines[start:end]),
         start_line=start + 1,
         end_line=end,
+        kind="line_window",
     )
 
 
@@ -318,7 +329,8 @@ def _extract_manifest_block(finding: Finding, repo_root: Path, max_lines: int) -
         start_idx = finding.start_line - 1
         end_idx = finding.end_line
         text = "\n".join(lines[start_idx:end_idx]) + "\n"
-        return TargetUnit(text=text, start_line=finding.start_line, end_line=finding.end_line)
+        return TargetUnit(text=text, start_line=finding.start_line, end_line=finding.end_line,
+                          kind="manifest")
 
     # Legacy / fallback: search by PkgName
     if pkg_name:
@@ -330,7 +342,8 @@ def _extract_manifest_block(finding: Finding, repo_root: Path, max_lines: int) -
                     text="\n".join(lines[start:end]) + "\n",
                     start_line=start + 1,
                     end_line=end,
+                    kind="manifest",
                 )
 
     # Nothing matched — give the LLM the whole file as a last resort
-    return TargetUnit(text=source, start_line=1, end_line=len(lines))
+    return TargetUnit(text=source, start_line=1, end_line=len(lines), kind="manifest")

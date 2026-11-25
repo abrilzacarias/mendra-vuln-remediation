@@ -619,3 +619,144 @@ def test_remediation_suppresses_findings_ruled_false_positive(seeded, session_fa
     verify = session_factory()
     assert verify.get(Finding, sast_id).state == FindingState.false_positive
     assert verify.query(Patch).filter_by(finding_id=sast_id).count() == 0
+
+
+# ── Part-2 telemetry and RF-LLM-01 project context ─────────────────────────────
+
+
+def _session_ctx(s):
+    @contextmanager
+    def _ctx():
+        try:
+            yield s
+            s.commit()
+        except Exception:
+            s.rollback()
+            raise
+    return _ctx
+
+
+def _events(session_factory, event_type):
+    from app.models.event_log import EventLog
+    return [e.payload for e in session_factory().query(EventLog).filter_by(event_type=event_type)]
+
+
+def test_llm_invocation_event_carries_run_id_and_unit_kind(seeded, session_factory):
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        mock_gs.side_effect = _session_ctx(session_factory())
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(seeded["scan_run_id"], seeded["repository_id"], seeded["repo_path"])
+
+    kwargs = mock_llm.call_args.kwargs
+    assert kwargs["run_id"] == seeded["scan_run_id"]
+    assert kwargs["project_context"] == ""
+    [event] = _events(session_factory, "llm_invocation")
+    assert event["unit_kind"] == "ast"
+    assert event["project_context"] == {"enabled": False}
+
+
+def test_project_context_is_built_and_forwarded_when_enabled(seeded, session_factory):
+    Path(seeded["repo_path"], "tasks_util.py").write_text(
+        "import subprocess\n\n\ndef ping(host):\n    return subprocess.run(['ping', host], check=True)\n"
+    )
+    s = session_factory()
+    cfg = s.query(Configuration).one()
+    cfg.project_context, cfg.project_context_budget = True, 512
+    s.commit()
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        mock_gs.side_effect = _session_ctx(session_factory())
+        mock_llm.return_value = _canned_patch()
+        _remediate_findings(seeded["scan_run_id"], seeded["repository_id"], seeded["repo_path"])
+
+    assert "subprocess.run(['ping', host], check=True)" in mock_llm.call_args.kwargs["project_context"]
+    [event] = _events(session_factory, "llm_invocation")
+    assert event["project_context"]["enabled"] is True
+    assert event["project_context"]["extractors"]["call_sites"]["status"] == "ok"
+
+
+def test_too_large_unit_records_tokens_needed_without_changing_the_discard(seeded, session_factory):
+    from app.remediation.context import ContextTooLarge, TargetUnit
+
+    big = TargetUnit(text="def f():\n" + "    x = 1\n" * 500, start_line=1, end_line=501, kind="ast")
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm, \
+         patch("app.worker.tasks.extract_target_unit",
+               side_effect=ContextTooLarge("Target unit has 501 lines", unit=big)):
+        mock_gs.side_effect = _session_ctx(session_factory())
+        _remediate_findings(seeded["scan_run_id"], seeded["repository_id"], seeded["repo_path"])
+
+    assert mock_llm.call_count == 0
+    [event] = [e for e in _events(session_factory, "patch_discarded") if "discard_cause" in e]
+    assert event["reason"] == "context: Target unit has 501 lines"
+    assert event["discard_cause"] == "exceeds_window"
+    assert event["tokens_needed"] > event["prompt_blocks"]["target_unit"] > 0
+    assert event["unit_lines"] == 501
+
+
+def test_missing_file_is_recorded_as_not_extractable(seeded, session_factory, tmp_path):
+    empty = tmp_path / "empty_checkout"
+    empty.mkdir()
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch"):
+        mock_gs.side_effect = _session_ctx(session_factory())
+        _remediate_findings(seeded["scan_run_id"], seeded["repository_id"], str(empty))
+
+    causes = {e.get("discard_cause") for e in _events(session_factory, "patch_discarded")}
+    assert "unit_not_extractable" in causes
+
+
+def test_test_suite_telemetry_never_changes_the_decision(seeded, session_factory, monkeypatch):
+    from app.core.config import settings
+    from app.remediation.regression import RegressionResult
+    from app.remediation.validator import ValidationResult
+    from app.worker.tasks import _validate_and_decide
+
+    with patch("app.worker.tasks.get_session") as mock_gs, \
+         patch("app.worker.tasks.propose_patch") as mock_llm:
+        mock_gs.side_effect = _session_ctx(session_factory())
+        mock_llm.return_value = _canned_patch(confidence=0.9)
+        _remediate_findings(seeded["scan_run_id"], seeded["repository_id"], seeded["repo_path"])
+
+    def run_once(suite_on: bool) -> dict[str, PatchState]:
+        s = session_factory()
+        for p in s.query(Patch).all():
+            p.state = PatchState.proposed
+        s.commit()
+        monkeypatch.setattr(settings, "telemetry_test_suite", suite_on)
+        with patch("app.worker.tasks.get_session") as mock_gs, \
+             patch("app.worker.tasks.validate_patch",
+                   return_value=ValidationResult(compiles=True, tests_pass=None)), \
+             patch("app.worker.tasks.check_regression",
+                   return_value=RegressionResult(rule_cleared=True, diff_in_scope=True)), \
+             patch("app.worker.tasks.run_project_tests",
+                   return_value={"status": "failed", "exit_code": 1}) as suite:
+            mock_gs.side_effect = _session_ctx(session_factory())
+            _validate_and_decide(seeded["scan_run_id"], seeded["repo_path"])
+        assert suite.called is suite_on
+        return {p.id: p.state for p in session_factory().query(Patch).all()}
+
+    assert run_once(False) == run_once(True)
+    results = _events(session_factory, "test_suite_result")
+    assert len(results) == 2 and all(r["status"] == "failed" for r in results)
+    assert all(r["baseline_status"] == "failed" and r["run_id"] == seeded["scan_run_id"] for r in results)
+    assert len(_events(session_factory, "test_suite_baseline")) == 1
+
+
+def test_run_project_tests_patched_and_baseline(tmp_path):
+    from app.remediation.validator import run_project_tests
+
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (tmp_path / "test_calc.py").write_text("from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    finding = Finding(
+        engine=FindingEngine.semgrep, rule_id="r", severity=FindingSeverity.high, message="m",
+        file_path="calc.py", start_line=1, end_line=2, language="python", raw_output={},
+    )
+    baseline = run_project_tests(tmp_path)
+    broken = run_project_tests(tmp_path, finding, "def add(a, b):\n    return a - b\n", 1, 2)
+
+    assert baseline["status"] == "passed" and baseline["counts"] == {"passed": 1}
+    assert broken["status"] == "failed" and broken["counts"] == {"failed": 1}
+    assert (tmp_path / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"

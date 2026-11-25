@@ -14,6 +14,7 @@ from app.api.auth import current_user
 from app.api.dashboard import _check_state_for, _humanize_relative  # noqa: F401
 from app.api.findings import _patch_to_detail
 from app.core.database import get_db
+from app.core.gitlab_access import REVIEW_LEVEL, assert_repo_access
 from app.core.gitlab_oauth import fresh_access_token
 from app.core.telemetry import discard_reason, log_event
 from app.models.finding import Finding, FindingState
@@ -69,6 +70,7 @@ def approve_and_publish_patch(
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
+    assert_repo_access(user, db.get(Repository, p.finding.repository_id), db, REVIEW_LEVEL)
     previous_state = p.state
     overriding = previous_state in (PatchState.rejected, PatchState.discarded)
     if previous_state != PatchState.needs_review and not overriding:
@@ -131,6 +133,7 @@ def discard_patch(
     p = db.get(Patch, patch_id)
     if not p:
         raise HTTPException(status_code=404, detail="Patch not found")
+    assert_repo_access(user, db.get(Repository, p.finding.repository_id), db, REVIEW_LEVEL)
     if p.state != PatchState.needs_review:
         raise HTTPException(
             status_code=409,
@@ -233,6 +236,79 @@ def mark_patch_mr_ready(
     return {"status": "ready", "mr_iid": mr_iid}
 
 
+@router.post("/patches/{patch_id}/close", status_code=200)
+def close_patch_mr(
+    patch_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer turns the MR down without merging — the in-app equivalent
+    of GitLab's Close button, so a Draft a reviewer never wants can be discarded
+    from the dashboard. Invariant 2 holds in reverse: nothing lands.
+
+    The branch is left in place (closing is reversible in GitLab), and the patch
+    goes to `closed`, which frees false-positive marking again."""
+    p, repo = _patch_with_open_mr(db, patch_id)
+    project_id = repo.gitlab_project_id
+    mr_iid = p.published_mr_iid
+    client = GitLabClient(oauth_token=fresh_access_token(db, user))
+    try:
+        mr = client.get_merge_request(project_id, mr_iid)
+        if mr.get("state") == "merged":
+            raise HTTPException(status_code=409, detail=f"MR !{mr_iid} is already merged")
+        if mr.get("state") == "opened":
+            client.update_merge_request(project_id, mr_iid, state_event="close")
+    except httpx.HTTPStatusError as exc:
+        raise _gitlab_error(exc, mr_iid) from exc
+    except httpx.RequestError as exc:
+        log.error("patches.close_unreachable", patch_id=patch_id, error=str(exc))
+        raise HTTPException(status_code=502, detail="GitLab is unreachable") from exc
+
+    _mark_mr_closed(db, repo.id, mr_iid, user)
+    return {"status": "closed", "mr_iid": mr_iid}
+
+
+@router.post("/patches/{patch_id}/reopen", status_code=200)
+def reopen_patch_mr(
+    patch_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Human reviewer reopens an MR they (or someone) closed — the inverse of
+    `close`. Reopening in GitLab restores the MR as it was, so a Draft comes
+    back as a Draft; the patch returns to `published`."""
+    p = db.get(Patch, patch_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    if p.state != PatchState.closed or p.published_mr_iid is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Patch is in state '{p.state.value}', it has no closed MR",
+        )
+    repo = db.get(Repository, p.finding.repository_id)
+    if not repo or not repo.gitlab_project_id:
+        raise HTTPException(status_code=409, detail="Repository has no GitLab project id")
+    assert_repo_access(user, repo, db, REVIEW_LEVEL)
+
+    project_id = repo.gitlab_project_id
+    mr_iid = p.published_mr_iid
+    client = GitLabClient(oauth_token=fresh_access_token(db, user))
+    try:
+        mr = client.get_merge_request(project_id, mr_iid)
+        if mr.get("state") == "merged":
+            raise HTTPException(status_code=409, detail=f"MR !{mr_iid} is already merged")
+        if mr.get("state") == "closed":
+            mr = client.update_merge_request(project_id, mr_iid, state_event="reopen")
+    except httpx.HTTPStatusError as exc:
+        raise _gitlab_error(exc, mr_iid) from exc
+    except httpx.RequestError as exc:
+        log.error("patches.reopen_unreachable", patch_id=patch_id, error=str(exc))
+        raise HTTPException(status_code=502, detail="GitLab is unreachable") from exc
+
+    _mark_mr_reopened(db, repo.id, mr_iid, _is_draft(mr), user)
+    return {"status": "reopened", "mr_iid": mr_iid}
+
+
 def _patch_with_open_mr(db: Session, patch_id: str) -> tuple[Patch, Repository]:
     p = db.get(Patch, patch_id)
     if not p:
@@ -312,6 +388,45 @@ def _mark_mr_merged(db: Session, repository_id: str, mr_iid: int, user: User) ->
         # and feeds the dashboard's resolved-in-30-days figure.
         p.finding.state = FindingState.resolved
         log_event(db, "patch", p.id, "patch_merged_by_human", {
+            "actor_user_id": user.id, "actor_username": user.username, "mr_iid": mr_iid,
+        })
+    db.commit()
+
+
+def _mark_mr_closed(db: Session, repository_id: str, mr_iid: int, user: User) -> None:
+    # Same transition as the `merge_request` webhook (webhooks._handle_mr_closed_or_reopened);
+    # whichever lands second finds nothing `published` and is a no-op.
+    patches = (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repository_id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+    for p in patches:
+        if p.state != PatchState.published:
+            continue
+        p.state = PatchState.closed
+        log_event(db, "patch", p.id, "patch_mr_closed_by_human", {
+            "actor_user_id": user.id, "actor_username": user.username, "mr_iid": mr_iid,
+        })
+    db.commit()
+
+
+def _mark_mr_reopened(db: Session, repository_id: str, mr_iid: int, draft: bool, user: User) -> None:
+    # Inverse of _mark_mr_closed; also catches the mr_draft mirror up to GitLab,
+    # since a reopened MR comes back with whatever Draft status it had.
+    patches = (
+        db.query(Patch)
+        .join(Finding, Patch.finding_id == Finding.id)
+        .filter(Finding.repository_id == repository_id, Patch.published_mr_iid == mr_iid)
+        .all()
+    )
+    for p in patches:
+        if p.state != PatchState.closed:
+            continue
+        p.state = PatchState.published
+        p.mr_draft = draft
+        log_event(db, "patch", p.id, "patch_mr_reopened_by_human", {
             "actor_user_id": user.id, "actor_username": user.username, "mr_iid": mr_iid,
         })
     db.commit()

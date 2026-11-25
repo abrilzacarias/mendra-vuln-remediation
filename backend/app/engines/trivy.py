@@ -7,6 +7,7 @@ from typing import Any
 import structlog
 
 from app.core.config import settings
+from app.core.cwe import cwe_display_name
 from app.models.dependency import Dependency
 from app.models.finding import Finding, FindingEngine, FindingSeverity
 
@@ -102,7 +103,7 @@ def parse_finding(
         engine=FindingEngine.trivy,
         rule_id=vuln.get("VulnerabilityID", ""),
         cwe_id=cwe_id,
-        cwe_name=None,
+        cwe_name=cwe_display_name(cwe_id),
         severity=_SEVERITY_MAP.get(vuln.get("Severity", "").upper(), FindingSeverity.info),
         message=vuln.get("Title") or vuln.get("Description", "")[:500],
         file_path=target,

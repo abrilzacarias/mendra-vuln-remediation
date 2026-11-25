@@ -86,7 +86,6 @@ const DEFAULT_HANDLER: FetchHandler = (url) => {
         period_label: "12 weeks",
         kpis: [
           { key: "rule_cleared_proxy_rate", label: "Originating rule cleared (proxy)", value: 91.4, unit: "percent", numerator: 37, denominator: 40 },
-          { key: "true_negative_rate", label: "True negative rate", value: 0, unit: "percent" },
           { key: "syntactic_valid", label: "Syntactically valid patches", value: 94.8, unit: "percent" },
           { key: "functional_adequate", label: "Functionally adequate patches", value: 83.1, unit: "percent" },
           { key: "median_detection_to_pr", label: "Detection → PR (median)", value: 702, unit: "seconds" },

@@ -4,7 +4,12 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: "127.0.0.1",
     port: 5173,
+    strictPort: true,
+    // Reached over Tailscale via the tailnet hostname; Vite blocks unknown Host
+    // headers by default, so the tailnet hostname is allowlisted.
+    allowedHosts: ["desktop-o5rp6nf.tail08e756.ts.net"],
     proxy: {
       "/api": { target: "http://localhost:8000", changeOrigin: true },
     },

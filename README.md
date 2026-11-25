@@ -134,7 +134,7 @@ Mendra is a working thesis artifact under active development.
 - Operator panel with per-repo settings persistence and OWASP-grouped findings
 
 **In progress**
-- Chapter VI empirical evaluation on CVEfixes + synthetic corpus (see `docs/chapter6_corpus_evaluation.md`)
+- Chapter VI empirical evaluation: function-level SAST corpus (see `docs/eval-fn-plan.md`) and SCA on real projects (see `docs/results/eval-v2-sca.md`)
 - Expanded CWE coverage beyond the current ablation set
 
 ---

@@ -1,16 +1,30 @@
-"""Materialize one workspace per corpus case at its pinned commit(s).
+"""Materialize one workspace per SCA case: one checkout with the dependency
+pinned at vulnerable_version.
 
-SAST cases get two checkouts sharing one object store (git worktree):
-  workspaces/<slug>/vulnerable   at vulnerable_commit
-  workspaces/<slug>/fixed        at fixed_commit
-SCA cases get one checkout with the dependency pinned at vulnerable_version:
   workspaces/<slug>/project      at project_commit
 
-Each checkout gets its own virtualenv next to it (workspaces/<slug>/<checkout>.venv)
+The checkout gets its own virtualenv next to it (workspaces/<slug>/project.venv)
 with the case's install_cmds applied; test commands run inside it.
 
+Environments are pinned to a date: every install, including the ones the test
+commands run, resolves with `uv --exclude-newer <cutoff>` on the CPython minor
+that was current at that date. The cutoff is the later of the project commit
+and the release of fixed_version (an earlier cutoff could not install the
+bump). `pip` in any command is rewritten to `uv pip` so the cutoff cannot be
+bypassed.
+
+Two documented exemptions, both forced by uv rather than chosen:
+  - the build tools (setuptools, wheel) are floored at setuptools 64.0.0's
+    release (2022-08-11): uv only does PEP 660 editable installs, older
+    setuptools has no `build_editable` (pip used to fall back to
+    `setup.py develop`), and setuptools 64 needs a wheel with `wheelfile`.
+    Everything else keeps the cutoff.
+  - a command with its own index (`--index-url`, e.g. torch's CPU wheels)
+    runs without the cutoff: those indexes publish no upload times, and the
+    corpus already pins those requirements exactly.
+
 Usage:
-  python -m backend.eval.prepare [--track sast|sca|all] [--cases ID,ID] [--frame]
+  python -m eval.prepare [--cases ID,ID] [--frame]
 """
 
 from __future__ import annotations
@@ -22,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -33,61 +48,61 @@ from app.remediation.sca_bumper import _find_dep_line, _rewrite_version
 EVAL_DIR = Path(__file__).resolve().parent
 CORPUS_DIR = EVAL_DIR / "corpus"
 WORKSPACES_DIR = EVAL_DIR / "workspaces"
-TRACKS = ("sast", "sca")
-# Where the human fix lives: one unit, several units of one file, several files.
-FIX_SCOPES = ("intra-function", "inter-function", "cross-file")
-DEFAULT_INSTALL_CMDS = ["pip install -e ."]
 INSTALL_TIMEOUT_SECONDS = 3600
 # setuptools 81 dropped pkg_resources, which older test suites still import.
-# pytest is held to 7.x-8.x, the range Vul4Py validated against: pytest 9 adds
-# deprecation warnings that projects with `filterwarnings = error` turn into
-# collection errors, and pytest < 7 does not run on Python 3.11.
-_PYTEST = "'pytest>=7,<9'"
-BASE_INSTALL_CMD = f"python -m pip install -q -U pip wheel 'setuptools<81' {_PYTEST}"
+# pytest itself is not capped: the cutoff picks the pytest of the project's
+# era, which is the one that era's suites and interpreter were written for.
+BASE_INSTALL_CMD = "uv pip install -q pip wheel 'setuptools<81' pytest"
 # Last step, after the project's own dev requirements (which may pin another
-# pytest): no -U, so a pytest already in range and the project's plugins stay;
-# the plugins are the ones project configs most often require via addopts.
-TEST_TOOLS_CMD = f"python -m pip install -q {_PYTEST} pytest-cov pytest-mock pytest-timeout"
-_TEST_EXTRAS = ("test", "tests", "testing", "dev")
-_TEST_REQUIREMENTS = (
-    "requirements.txt",
-    "requirements-dev.txt", "requirements_dev.txt", "dev-requirements.txt",
-    "requirements-test.txt", "requirements_test.txt", "test-requirements.txt",
-    "requirements-tests.txt", "requirements/test.txt", "requirements/tests.txt",
-    "requirements/dev.txt", "tests/requirements.txt", "test/requirements.txt",
-)
+# pytest): no -U, so the project's pytest and plugins stay; these plugins are
+# the ones project configs most often require via addopts.
+TEST_TOOLS_CMD = "uv pip install -q pytest pytest-cov pytest-mock pytest-timeout"
 
+# CPython minors baked into the eval image, with their x.y.0 release dates.
+# The interpreter for a cutoff is the newest minor that had been out for a
+# year by then: third-party wheels lag a new minor by months, so the newest
+# one at the date would push most of the pinned tree into sdist builds.
+PYTHON_RELEASES = (("3.8", "2019-10-14"), ("3.9", "2020-10-05"), ("3.10", "2021-10-04"), ("3.11", "2022-10-24"))
+PYTHON_MATURITY = timedelta(days=365)
+ENV_SPEC_FILE = "env.json"
+SETUPTOOLS_PEP660 = datetime(2022, 8, 11, 13, 56, 49, tzinfo=UTC)
+BUILD_TOOLS = ("setuptools", "wheel")
+# pytest, the plugins TEST_TOOLS_CMD adds and their runtime dependencies. The
+# cutoff picks the pytest of the case's era, but never one older than the
+# interpreter: when the Python range clamps an early case up to 3.8, the
+# era's pytest predates 3.8 (and the --deselect/--rootdir the corpus commands
+# use). Floored at the interpreter's release, they are the oldest that run on it.
+TEST_TOOLS = ("pytest", "pluggy", "py", "attrs", "more-itertools", "atomicwrites", "iniconfig", "packaging",
+              "tomli", "exceptiongroup", "importlib-metadata", "zipp", "wcwidth",
+              "pytest-cov", "coverage", "pytest-mock", "pytest-timeout")
+NO_CUTOFF = "2100-01-01T00:00:00Z"
+_OWN_INDEX = re.compile(r"(?:^|\s)(?:--index-url|--extra-index-url|-i)(?:\s|=)")
+_PIP_COMMAND = re.compile(
+    r"(?P<pre>(?:^|&&|\|\||[;|('\"])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)(?:python3?\s+-m\s+)?pip3?(?=\s)"
+)
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 _ADVISORY_ID = re.compile(r"CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+", re.IGNORECASE)
 
-_SCHEMA: dict[str, dict[str, type]] = {
-    "sast": {
-        "id": str, "cwe": str, "repo_url": str,
-        "vulnerable_commit": str, "fixed_commit": str,
-        "target_unit": dict, "fix_spans_single_unit": bool,
-        "exploit_test_cmd": str, "baseline_test_cmd": str,
-    },
-    "sca": {
-        "id": str, "repo_url": str, "project_commit": str, "package": str,
-        "manifest_path": str, "vulnerable_version": str, "fixed_version": str,
-        "baseline_test_cmd": str,
-    },
+_SCHEMA: dict[str, type] = {
+    "id": str, "repo_url": str, "project_commit": str, "package": str,
+    "manifest_path": str, "vulnerable_version": str, "fixed_version": str,
+    "baseline_test_cmd": str,
 }
 
 
 # ── corpus ──────────────────────────────────────────────────────────────────
 
 
-def corpus_path(track: str, frame: bool = False) -> Path:
-    """corpus/<track>.jsonl is the sample; corpus/frame_<track>.jsonl is the
-    eligible population it is drawn from (see reproduce.py)."""
-    return CORPUS_DIR / (f"frame_{track}.jsonl" if frame else f"{track}.jsonl")
+def corpus_path(frame: bool = False) -> Path:
+    """corpus/frame_sca.jsonl is the eligible population; corpus/v2/sca.jsonl
+    is the sample the census draws from it (census.select)."""
+    return CORPUS_DIR / ("frame_sca.jsonl" if frame else "v2/sca.jsonl")
 
 
-def load_cases(track: str, frame: bool = False) -> list[dict[str, Any]]:
+def load_cases(frame: bool = False) -> list[dict[str, Any]]:
     """Read and validate a corpus file. The corpus is a system boundary:
     a malformed line aborts the run instead of silently shrinking the sample."""
-    path = corpus_path(track, frame)
+    path = corpus_path(frame)
     cases: list[dict[str, Any]] = []
     seen: set[str] = set()
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
@@ -98,7 +113,7 @@ def load_cases(track: str, frame: bool = False) -> list[dict[str, Any]]:
             case = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{where}: invalid JSON: {exc}") from exc
-        _validate_case(track, case, where)
+        _validate_case(case, where)
         if case["id"] in seen:
             raise ValueError(f"{where}: duplicate id {case['id']!r}")
         seen.add(case["id"])
@@ -106,41 +121,24 @@ def load_cases(track: str, frame: bool = False) -> list[dict[str, Any]]:
     return cases
 
 
-def _validate_case(track: str, case: Any, where: str) -> None:
+def _validate_case(case: Any, where: str) -> None:
     if not isinstance(case, dict):
         raise ValueError(f"{where}: case must be a JSON object")
-    for key, typ in _SCHEMA[track].items():
+    for key, typ in _SCHEMA.items():
         if not isinstance(case.get(key), typ) or case.get(key) in ("", {}):
             raise ValueError(f"{where}: field {key!r} missing or not a non-empty {typ.__name__}")
 
     # Determinism: a branch name or tag would let the sample drift between runs.
-    for key in ("vulnerable_commit", "fixed_commit", "project_commit"):
-        if key in case and not _SHA.match(case[key]):
-            raise ValueError(f"{where}: {key} must be a hex commit SHA, got {case[key]!r}")
+    if not _SHA.match(case["project_commit"]):
+        raise ValueError(f"{where}: project_commit must be a hex commit SHA, got {case['project_commit']!r}")
 
     install_cmds = case.get("install_cmds", [])
     if not (isinstance(install_cmds, list) and all(isinstance(c, str) and c for c in install_cmds)):
         raise ValueError(f"{where}: install_cmds must be a list of non-empty commands")
 
-    if track == "sast":
-        unit = case["target_unit"]
-        if not isinstance(unit.get("file_path"), str):
-            raise ValueError(f"{where}: target_unit.file_path must be a string")
-        _require_relative(unit["file_path"], f"{where}: target_unit.file_path")
-        start, end = unit.get("start_line"), unit.get("end_line")
-        if not (isinstance(start, int) and isinstance(end, int) and 1 <= start <= end):
-            raise ValueError(f"{where}: target_unit needs 1 <= start_line <= end_line")
-        if case.get("fix_scope", FIX_SCOPES[0]) not in FIX_SCOPES:
-            raise ValueError(f"{where}: fix_scope must be one of {FIX_SCOPES}")
-        test_files = case.get("test_files", [])
-        if not (isinstance(test_files, list) and all(isinstance(t, str) for t in test_files)):
-            raise ValueError(f"{where}: test_files must be a list of paths")
-        for t in test_files:
-            _require_relative(t, f"{where}: test_files entry")
-    else:
-        _require_relative(case["manifest_path"], f"{where}: manifest_path")
-        if not advisory_ids(case["id"]):
-            raise ValueError(f"{where}: id must contain a CVE, GHSA or PYSEC identifier")
+    _require_relative(case["manifest_path"], f"{where}: manifest_path")
+    if not advisory_ids(case["id"]):
+        raise ValueError(f"{where}: id must contain a CVE, GHSA or PYSEC identifier")
 
 
 def advisory_ids(case_id: str) -> set[str]:
@@ -167,6 +165,73 @@ def venv_dir(checkout: Path) -> Path:
     return checkout.parent / f"{checkout.name}.venv"
 
 
+def uv_pip(cmd: str) -> str:
+    """Rewrite `pip …` / `python -m pip …` in command position to `uv pip …`,
+    so every install honours the cutoff. Requirement tokens named `pip`
+    (`pip install -U pip`) are left alone."""
+    return _PIP_COMMAND.sub(r"\g<pre>uv pip", cmd)
+
+
+def python_for(cutoff: datetime) -> str:
+    chosen = PYTHON_RELEASES[0][0]
+    for minor, released in PYTHON_RELEASES:
+        if date.fromisoformat(released) + PYTHON_MATURITY <= cutoff.date():
+            chosen = minor
+    return chosen
+
+
+def env_spec(cutoff: datetime, basis: str) -> dict[str, str]:
+    cutoff = cutoff.astimezone(UTC)
+    return {
+        "cutoff": _utc(cutoff),
+        "cutoff_basis": basis,
+        "python": python_for(cutoff),
+        "build_tools_cutoff": _utc(max(cutoff, SETUPTOOLS_PEP660)),
+        "test_tools_cutoff": _utc(max(cutoff, python_release(python_for(cutoff)))),
+    }
+
+
+def python_release(minor: str) -> datetime:
+    return datetime.fromisoformat(dict(PYTHON_RELEASES)[minor]).replace(tzinfo=UTC)
+
+
+def _utc(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _uv_config(spec: dict[str, str], exempt: tuple[str, ...] = ()) -> str:
+    per_package = {tool: spec["test_tools_cutoff"] for tool in TEST_TOOLS}
+    per_package.update({tool: spec["build_tools_cutoff"] for tool in BUILD_TOOLS})
+    per_package.update({pkg: NO_CUTOFF for pkg in exempt})
+    return (
+        "[pip]\n"
+        f'exclude-newer = "{spec["cutoff"]}"\n'
+        "exclude-newer-package = { "
+        + ", ".join(f'"{pkg}" = "{date}"' for pkg, date in per_package.items())
+        + " }\n"
+    )
+
+
+def command_env(checkout: Path, cmd: str, exempt: tuple[str, ...] = ()) -> dict[str, str] | None:
+    """venv_env for one command: drops the cutoff when the command brings
+    its own package index (see module docstring). `exempt` lifts the cutoff
+    for named packages only: the SCA run after a bump, whose target version
+    (Trivy's FixedVersion) may postdate the case's cutoff and is pinned
+    exactly by the bump itself."""
+    env = venv_env(checkout)
+    if env is None:
+        return None
+    if _OWN_INDEX.search(cmd):
+        env.pop("UV_CONFIG_FILE", None)
+    elif exempt and "UV_CONFIG_FILE" in env:
+        venv = Path(env["VIRTUAL_ENV"])
+        spec = json.loads((venv / ".mendra_env.json").read_text(encoding="utf-8"))
+        config = venv / ".mendra_uv_exempt.toml"
+        config.write_text(_uv_config(spec, exempt), encoding="utf-8")
+        env["UV_CONFIG_FILE"] = str(config)
+    return env
+
+
 def venv_env(checkout: Path) -> dict[str, str] | None:
     """Environment that runs commands inside the checkout's virtualenv, or None
     (inherit) when prepare did not create one."""
@@ -174,6 +239,9 @@ def venv_env(checkout: Path) -> dict[str, str] | None:
     if not venv.is_dir():
         return None
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONHOME", "PYTHONPATH")}
+    uv_config = venv / ".mendra_uv.toml"
+    if uv_config.is_file():
+        env["UV_CONFIG_FILE"] = str(uv_config)
     env["VIRTUAL_ENV"] = str(venv)
     env["PATH"] = os.pathsep.join([str(venv / "bin"), env.get("PATH", "")])
     env["PYTHONNOUSERSITE"] = "1"
@@ -182,7 +250,10 @@ def venv_env(checkout: Path) -> dict[str, str] | None:
     # whatever ancestor pytest would otherwise pick as rootdir. -rfE keeps the
     # FAILED/ERROR summary lines reproduce.py reads, even when a project's
     # addopts sets its own -r (PYTEST_ADDOPTS comes after ini addopts).
-    env["PYTEST_ADDOPTS"] = f"--rootdir={checkout} -rfE"
+    # --tb=native: pytest 7.4's own traceback renderer crashes on some
+    # failures (IndexError in get_source → INTERNALERROR, no summary, nothing
+    # to calibrate); the native one only changes how a failure is printed.
+    env["PYTEST_ADDOPTS"] = f"--rootdir={checkout} -rfE --tb=native"
     return env
 
 
@@ -196,60 +267,108 @@ def _fence_pytest_config() -> None:
         fence.write_text("[pytest]\n", encoding="utf-8")
 
 
-def _install(checkout: Path, install_cmds: list[str]) -> None:
-    """Create the checkout's virtualenv and run install_cmds in it. A stamp of
-    the commands skips the work when prepare is re-run on the same case."""
+class InstallError(RuntimeError):
+    """The environment could not be rebuilt: the census's first funnel stage."""
+
+
+def _install(checkout: Path, install_cmds: list[str], spec: dict[str, str]) -> None:
+    """Create the checkout's virtualenv on the spec's interpreter and run
+    install_cmds in it under the spec's cutoff. A stamp of commands + spec
+    skips the work when prepare is re-run on the same case; the resolved
+    tree is kept in .mendra_freeze.txt for the record."""
     venv = venv_dir(checkout)
     stamp = venv / ".mendra_install"
-    script = [BASE_INSTALL_CMD, *install_cmds, TEST_TOOLS_CMD]
-    if stamp.is_file() and stamp.read_text(encoding="utf-8") == json.dumps(script):
+    script = [BASE_INSTALL_CMD, *(uv_pip(c) for c in install_cmds), TEST_TOOLS_CMD]
+    fingerprint = json.dumps({"script": script, "spec": spec})
+    if stamp.is_file() and stamp.read_text(encoding="utf-8") == fingerprint:
         return
     shutil.rmtree(venv, ignore_errors=True)
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    for cmd in script:
-        result = _run_install(cmd, checkout)
-        if result.returncode != 0 and "cython_sources" in result.stdout + result.stderr:
-            # PyYAML 5.x sdists do not build with Cython 3; only the failing
-            # step is retried with the old Cython, so newer packages are unaffected.
-            result = _run_install(cmd, checkout, constraint="cython<3")
-        if result.returncode != 0:
-            tail = (result.stderr or result.stdout).strip().splitlines()[-5:]
-            raise RuntimeError(f"install failed in {checkout.name}: {cmd!r}: {' / '.join(tail)}")
-    stamp.write_text(json.dumps(script), encoding="utf-8")
+    created = subprocess.run(["uv", "venv", "-q", "--python", spec["python"], str(venv)],
+                             capture_output=True, text=True)
+    if created.returncode != 0:
+        raise InstallError(f"uv venv --python {spec['python']} failed: {created.stderr.strip()[-300:]}")
+    (venv / ".mendra_env.json").write_text(json.dumps(spec), encoding="utf-8")
+    (venv / ".mendra_uv.toml").write_text(_uv_config(spec), encoding="utf-8")
+    log = checkout.parent / "logs" / f"install_{checkout.name}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w", encoding="utf-8") as fh:
+        for cmd in script:
+            result = _run_install(cmd, checkout)
+            if result.returncode != 0 and "cython_sources" in result.stdout + result.stderr:
+                # PyYAML 5.x sdists do not build with Cython 3; only the failing
+                # step is retried with the old Cython, so newer packages are unaffected.
+                result = _run_install(cmd, checkout, constraint="cython<3")
+            if result.returncode != 0 and not (checkout / "pyproject.toml").is_file():
+                # pip built projects without pyproject.toml inside the venv
+                # (legacy `setup.py develop`), so their setup.py could import
+                # what the venv had (owlmixin imports `wheel`). uv isolates by
+                # default; the failing step is retried the way pip did it.
+                result = _run_install(cmd, checkout, isolated=False)
+            fh.write(f"$ {cmd}\n[exit {result.returncode}]\n{result.stdout}{result.stderr}\n")
+            if result.returncode != 0:
+                tail = (result.stderr or result.stdout).strip().splitlines()[-5:]
+                raise InstallError(f"install failed in {checkout.name}: {cmd!r}: {' / '.join(tail)}")
+    freeze = subprocess.run(["uv", "pip", "freeze"], env=venv_env(checkout), capture_output=True, text=True)
+    (venv / ".mendra_freeze.txt").write_text(freeze.stdout, encoding="utf-8")
+    stamp.write_text(fingerprint, encoding="utf-8")
 
 
-def _run_install(cmd: str, checkout: Path, constraint: str | None = None) -> subprocess.CompletedProcess:
-    env = venv_env(checkout)
+def _run_install(
+    cmd: str, checkout: Path, constraint: str | None = None, isolated: bool = True,
+) -> subprocess.CompletedProcess:
+    env = command_env(checkout, cmd)
+    if not isolated:
+        env["UV_NO_BUILD_ISOLATION"] = "1"
     if constraint:
         constraints = checkout.parent / "pip-constraints.txt"
         constraints.write_text(constraint + "\n", encoding="utf-8")
-        env["PIP_CONSTRAINT"] = str(constraints)
-    # install_cmds come from the corpus (Vul4Py's per-case setup) and use
-    # shell syntax: quoted specifiers, env-var prefixes, `&&`.
+        env["UV_CONSTRAINT"] = str(constraints)
+    # install_cmds come from the corpus and use shell syntax: quoted
+    # specifiers, env-var prefixes, `&&`.
     return subprocess.run(
         ["sh", "-c", cmd], cwd=checkout, env=env,
         capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS,
     )
 
 
-def _declared_test_deps(checkout: Path) -> list[str]:
-    """Best-effort install of the test dependencies the project declares
-    (extras, requirement files): `pip install -e .` alone omits them, and a
-    missing plugin fails both revisions alike. A failure here is tolerated;
-    reproduce.py decides whether the case still runs."""
-    cmds = [f"pip install -e '.[{extra}]' || true" for extra in _TEST_EXTRAS]
-    cmds += [f"pip install -r {req} || true" for req in _TEST_REQUIREMENTS if (checkout / req).is_file()]
-    return cmds
+def _commit_date(repo: git.Repo, sha: str) -> datetime:
+    return datetime.fromisoformat(repo.git.show("-s", "--format=%cI", sha))
 
 
-def _test_file_source(case_id: str, fixed_dir: Path, rel: str) -> Path:
-    """Vul4Py ships patched versions of some exploit tests (test_overrides) so
-    they run on both revisions; those take precedence over the fixed checkout."""
-    override = CORPUS_DIR / "test_overrides" / _slug(case_id) / rel
-    return override if override.is_file() else fixed_dir / rel
+def _pypi_release_time(package: str, version: str) -> datetime:
+    """Upload time of the last file of a release (wheels can trail the sdist
+    by hours; the cutoff must admit all of them)."""
+    import httpx
+
+    resp = httpx.get(f"https://pypi.org/pypi/{package}/{version}/json", timeout=30)
+    resp.raise_for_status()
+    times = [u["upload_time_iso_8601"] for u in resp.json()["urls"]]
+    if not times:
+        raise ValueError(f"{package}=={version} has no files on PyPI")
+    return max(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in times)
 
 
-# ── dependency pinning (SCA) ────────────────────────────────────────────────
+def _stored_spec(root: Path, compute) -> dict[str, str]:
+    """The spec is computed once per workspace and reused, so a re-prepare
+    never drifts (the SCA one depends on a PyPI lookup)."""
+    path = root / ENV_SPEC_FILE
+    if path.is_file():
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        # A spec written under an older schema is recomputed, never half-used.
+        if stored.keys() == env_spec(SETUPTOOLS_PEP660, "").keys():
+            return stored
+    spec = compute()
+    root.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    return spec
+
+
+def workspace_spec(case_id: str) -> dict[str, str] | None:
+    path = workspace_dir(case_id) / ENV_SPEC_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+# ── dependency pinning ──────────────────────────────────────────────────────
 
 
 def set_pinned_version(manifest: Path, package: str, version: str, current: str = "") -> None:
@@ -290,42 +409,8 @@ def _open_or_clone(repo_url: str, dest: Path) -> git.Repo:
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Blobless partial clone: full commit graph (any pinned SHA resolves) but
     # file contents are fetched only for what gets checked out. Repos with long
-    # histories (gradio) otherwise spend most of the case downloading.
+    # histories otherwise spend most of the case downloading.
     return git.Repo.clone_from(repo_url, dest, no_checkout=True, multi_options=["--filter=blob:none"])
-
-
-def prepare_sast(case: dict[str, Any]) -> None:
-    _fence_pytest_config()
-    root = workspace_dir(case["id"])
-    vuln_dir, fixed_dir = root / "vulnerable", root / "fixed"
-    repo = _open_or_clone(case["repo_url"], vuln_dir)
-    _ensure_commit(repo, case["vulnerable_commit"])
-    _ensure_commit(repo, case["fixed_commit"])
-    _reset_to(repo, case["vulnerable_commit"])
-    if not fixed_dir.exists():
-        repo.git.worktree("prune")
-        repo.git.worktree("add", "--detach", "--force", str(fixed_dir), case["fixed_commit"])
-    _reset_to(git.Repo(fixed_dir), case["fixed_commit"])
-
-    # Fix commits usually add the exploit test alongside the fix; it has to exist
-    # in the vulnerable tree to observe it going from red to green.
-    for rel in case.get("test_files", []):
-        src = _test_file_source(case["id"], fixed_dir, rel)
-        if not src.is_file():
-            raise FileNotFoundError(f"test_files entry not in fixed checkout: {rel}")
-        for checkout in (vuln_dir, fixed_dir):
-            dst = checkout / rel
-            if dst != src:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-
-    target = vuln_dir / case["target_unit"]["file_path"]
-    if not target.is_file():
-        raise FileNotFoundError(f"target_unit.file_path not in vulnerable checkout: {target}")
-
-    install_cmds = case.get("install_cmds", DEFAULT_INSTALL_CMDS)
-    _install(vuln_dir, [*install_cmds, *_declared_test_deps(vuln_dir)])
-    _install(fixed_dir, [*install_cmds, *_declared_test_deps(fixed_dir)])
 
 
 def prepare_sca(case: dict[str, Any]) -> None:
@@ -335,48 +420,48 @@ def prepare_sca(case: dict[str, Any]) -> None:
     _ensure_commit(repo, case["project_commit"])
     _reset_to(repo, case["project_commit"])
     set_pinned_version(project_dir / case["manifest_path"], case["package"], case["vulnerable_version"])
-    # SCA baseline commands install from the manifest themselves (README), so
-    # the venv only isolates them from the backend's environment.
-    _install(project_dir, case.get("install_cmds", []))
+
+    def compute() -> dict[str, str]:
+        project = _commit_date(repo, case["project_commit"])
+        release = _pypi_release_time(case["package"], case["fixed_version"])
+        if release > project:
+            return env_spec(release, f"release of {case['package']}=={case['fixed_version']}")
+        return env_spec(project, f"project_commit {case['project_commit']}")
+
+    # Baseline commands install from the manifest themselves (README); the
+    # venv isolates them and carries the cutoff they install under.
+    _install(project_dir, case.get("install_cmds", []), _stored_spec(project_dir.parent, compute))
 
 
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 
-def select_cases(
-    track_arg: str, cases_arg: str | None, frame: bool = False,
-) -> list[tuple[str, dict[str, Any]]]:
-    tracks = TRACKS if track_arg == "all" else (track_arg,)
+def select_cases(cases_arg: str | None, frame: bool = False) -> list[dict[str, Any]]:
     wanted = {c.strip() for c in cases_arg.split(",")} if cases_arg else None
-    selected = [(t, c) for t in tracks for c in load_cases(t, frame) if wanted is None or c["id"] in wanted]
+    selected = [c for c in load_cases(frame) if wanted is None or c["id"] in wanted]
     if wanted:
-        missing = wanted - {c["id"] for _, c in selected}
+        missing = wanted - {c["id"] for c in selected}
         if missing:
             raise ValueError(f"unknown case ids: {sorted(missing)}")
     return selected
 
 
-def add_selection_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--track", choices=[*TRACKS, "all"], default="all")
-    p.add_argument("--cases", default=None, help="comma-separated case ids (default: all)")
-
-
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Materialize evaluation workspaces")
-    add_selection_args(p)
-    p.add_argument("--frame", action="store_true", help="read corpus/frame_<track>.jsonl")
+    p = argparse.ArgumentParser(description="Materialize SCA evaluation workspaces")
+    p.add_argument("--cases", default=None, help="comma-separated case ids (default: all)")
+    p.add_argument("--frame", action="store_true", help="read corpus/frame_sca.jsonl")
     args = p.parse_args(argv)
 
-    selected = select_cases(args.track, args.cases, args.frame)
+    selected = select_cases(args.cases, args.frame)
     if not selected:
-        print("no cases in corpus/*.jsonl — nothing to prepare")
+        print("no cases in the corpus — nothing to prepare")
         return 0
 
     failures = 0
-    for i, (track, case) in enumerate(selected, start=1):
-        print(f"[{i}/{len(selected)}] {track} {case['id']} …", flush=True)
+    for i, case in enumerate(selected, start=1):
+        print(f"[{i}/{len(selected)}] sca {case['id']} …", flush=True)
         try:
-            (prepare_sast if track == "sast" else prepare_sca)(case)
+            prepare_sca(case)
         except Exception as exc:
             failures += 1
             print(f"    FAILED: {exc}", file=sys.stderr)

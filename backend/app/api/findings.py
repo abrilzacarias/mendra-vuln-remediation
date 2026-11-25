@@ -13,12 +13,15 @@ from sqlalchemy.orm import Session, object_session
 
 from app.api.auth import current_user
 from app.api.dashboard import _humanize_relative  # reuse Spanish relative time
+from app.core.cwe import cwe_display_name
 from app.core.database import get_db
+from app.core.gitlab_access import REVIEW_LEVEL, assert_repo_access
 from app.core.owasp import OWASP_CATEGORIES, classify_cwe
 from app.core.telemetry import discard_reason, log_event
 from app.models.event_log import EventLog
 from app.models.finding import Finding, FindingEngine, FindingSeverity, FindingState
 from app.models.patch import Patch, PatchState
+from app.models.repository import Repository
 from app.models.user import User
 from app.schemas.dashboard import (
     EventLogEntry,
@@ -223,7 +226,6 @@ def get_finding(
         scan_run_id=f.scan_run_id,
         branch=f.scan_run.branch if f.scan_run else None,
         false_positive=f.state == FindingState.false_positive,
-        cwe_name=f.cwe_name,
         code_snippet=None,  # not persisted; worker reads from a tmpdir that is cleaned
         code_snippet_start=max(1, f.start_line - 4),
         history=[
@@ -251,6 +253,7 @@ def mark_false_positive(
     f = db.get(Finding, finding_id)
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found")
+    assert_repo_access(user, db.get(Repository, f.repository_id), db, REVIEW_LEVEL)
     if any(p.state == PatchState.published for p in f.patches):
         # The MR would stay open in GitLab, contradicting the verdict.
         raise HTTPException(status_code=409, detail="Close the open MR in GitLab before marking it a false positive")
@@ -274,6 +277,7 @@ def unmark_false_positive(
     f = db.get(Finding, finding_id)
     if not f:
         raise HTTPException(status_code=404, detail="Finding not found")
+    assert_repo_access(user, db.get(Repository, f.repository_id), db, REVIEW_LEVEL)
     if f.state != FindingState.false_positive:
         raise HTTPException(status_code=409, detail="Finding is not marked as a false positive")
 
@@ -307,6 +311,7 @@ def _finding_to_list_item(f: Finding) -> FindingListItem:
         engine=f.engine.value,
         rule_id=f.rule_id,
         cwe_id=f.cwe_id,
+        cwe_name=f.cwe_name or cwe_display_name(f.cwe_id),
         severity=f.severity.value,
         message=f.message,
         file_path=f.file_path,
@@ -318,6 +323,7 @@ def _finding_to_list_item(f: Finding) -> FindingListItem:
         fixed_version=raw.get("FixedVersion"),
         created_at=f.created_at,
         detected_label=_humanize_relative(f.created_at),
+        remediation_skip_reason=f.remediation_skip_reason,
         patch=_patch_state_summary(f),
     )
 

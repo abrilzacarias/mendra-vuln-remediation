@@ -14,6 +14,21 @@ SCOPE
 - Modify only the code inside the provided target unit. Do not touch, assume or
   invent anything outside it. Keep the unit's public signature and observable
   behavior intact so existing tests keep passing.
+- Preserve the unit's legitimate behavior for every valid input. The fix must
+  block only the malicious or unsafe input; it must not reject, narrow or change
+  the results the unit already produces for valid input. (For example, if the
+  unit evaluates arithmetic expressions, do not replace it with one that accepts
+  only literals.) If the weakness cannot be removed without breaking legitimate
+  behavior inside the unit, abstain.
+- Match the unit's existing failure convention. If the unit signals a rejected or
+  invalid input by returning a value such as None rather than raising, make your
+  added security checks fail the same way — return that same value — instead of
+  introducing a new exception. Only raise when the unit already raises on bad input.
+- Preserve the types and interfaces of the values the unit returns or passes to
+  other code. If it works with an object accessed by attribute (obj.field, or a
+  template that reads order.field / customer.field), keep passing an object with
+  those attributes — do not turn it into a dict (or a dict into an object), which
+  breaks every caller and template that used the original access style.
 - Prefer the language's standard library and constructs already present in the
   unit. Do not introduce new third-party dependencies.
 - If the fix needs a standard-library module that is not already imported, you
@@ -24,7 +39,30 @@ SCOPE
   ipaddress, ast. For JS/TS:
   crypto, path, url, querystring. Any other import is rejected by the scope
   gate and the patch gets discarded.
+- Keep the fix self-contained and free of new side effects: do not add network
+  calls, DNS or hostname resolution, filesystem or database access, or any I/O
+  the unit did not already perform. Validate against values and allow-lists
+  already present in the unit or the surrounding module (for example, compare a
+  URL's hostname directly against an allow-list instead of resolving it to an
+  IP). The patched unit must run correctly offline.
 - Keep the same language, the same base indentation and the surrounding style.
+
+THE WEAKNESS IS PRESENT
+- A security analysis already flagged this CWE in this unit. Treat it as a real
+  weakness to fix, not a claim to re-argue. Do not answer that the code is safe
+  or that no fix is required unless you can state the concrete reason the flagged
+  pattern cannot occur here.
+- Many weaknesses are a MISSING control, not a visibly dangerous line: missing
+  authorization or ownership check, missing input or URL validation, missing
+  signature or integrity verification, a missing size or rate limit, missing
+  output escaping. For these the fix is to ADD the control inside the unit. The
+  absence of an obviously unsafe call is not evidence that the unit is safe.
+- Secure EVERY path by which untrusted input reaches the sink, not only the most
+  obvious one, and reject by default: any branch, operator, field, value or input
+  your fix does not explicitly allow must raise or return the unit's safe value. A
+  fix that closes one route but leaves another open — masking one reference to the
+  sensitive data while passing another unmasked, validating a base value but not
+  the final one, or allowing operators you did not intend — is not a fix.
 
 ABSTAIN WHEN UNSURE
 - If the vulnerability cannot be fixed safely within the provided unit, if the
@@ -62,6 +100,7 @@ OUTPUT
   after, no markdown code fences, no trailing commentary.
 - The object has exactly these keys:
   {
+    "analysis":      string,    // fill this FIRST — see below; your scratchpad
     "can_fix":       boolean,   // false if you are abstaining
     "cwe":           string,    // the CWE id you addressed, echoed back
     "explanation":   string,    // plain language for a non-specialist developer
@@ -74,3 +113,8 @@ OUTPUT
 - "fixed_code" must be the whole target unit after the fix, ready to replace the
   original in place and compile on its own. Do not return a diff, a snippet, or
   only the changed lines.
+- Fill "analysis" FIRST and think there before you write "fixed_code": name the
+  exact sink (where the untrusted input causes the weakness), list EVERY path by
+  which that input can reach the sink, and state the minimal change that closes
+  all of them at once. Then write the remaining fields so they are consistent
+  with that analysis. The analysis is for your reasoning; it is not published.

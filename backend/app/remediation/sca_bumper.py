@@ -91,14 +91,29 @@ def _first_version(fixed_version: str) -> str | None:
 
 def _find_dep_line(manifest: Path, pkg_name: str, hint_line: int) -> str:
     """Find the line declaring pkg_name. Prefer the hint_line if it matches,
-    otherwise fall back to case-insensitive search."""
+    otherwise the first line that declares it."""
     lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
-    if 1 <= hint_line <= len(lines) and pkg_name.lower() in lines[hint_line - 1].lower():
+    if 1 <= hint_line <= len(lines) and _declares(lines[hint_line - 1], pkg_name):
         return lines[hint_line - 1]
     for line in lines:
-        if pkg_name.lower() in line.lower():
+        if _declares(line, pkg_name):
             return line
     raise LookupError(f"Package {pkg_name!r} not found in {manifest.name}")
+
+
+# A requirement name at the start of the line (optionally quoted, as in
+# pyproject/Pipfile/package.json). Comparing whole PEP 503 names, not
+# substrings: `setuptools` must not match `setuptools-rust==1.11.1`.
+_DECLARED_NAME = re.compile(r"""\s*["']?([A-Za-z0-9][A-Za-z0-9._-]*)""")
+
+
+def _declares(line: str, pkg_name: str) -> bool:
+    m = _DECLARED_NAME.match(line)
+    return bool(m) and _pep503(m.group(1)) == _pep503(pkg_name)
+
+
+def _pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _rewrite_version(line: str, pkg_name: str, old_version: str, new_version: str) -> str:

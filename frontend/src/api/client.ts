@@ -12,6 +12,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (import.meta.env.VITE_DEV_MOCK_API === "true") {
+    const { mockRequest } = await import("./mockHandlers");
+    return (await mockRequest(init?.method ?? "GET", path)) as T;
+  }
   const resp = await fetch(path, {
     headers: { Accept: "application/json", ...(init?.headers ?? {}) },
     credentials: "include",

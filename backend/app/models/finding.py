@@ -68,6 +68,11 @@ class Finding(Base, TimestampMixin):
     # before honoring it.
     fingerprint: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
 
+    # RF-GATE-01: why the pre-LLM gate skipped this finding, so the UI can
+    # explain a bare "No patch" (low_confidence, below_severity_threshold,
+    # excluded_path, excluded_rule, duplicate_location). NULL = reached the LLM.
+    remediation_skip_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
     # Gitleaks only: True when the secret was reported from git history but is
     # already gone from the working tree. These are NOT patchable (there is no
     # code to rewrite) — the credential simply needs to be rotated upstream.

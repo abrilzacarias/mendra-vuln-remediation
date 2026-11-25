@@ -16,6 +16,14 @@ from app.models.scan_run import ScanRun, ScanRunStatus
 from app.models.user import User
 
 
+@pytest.fixture(autouse=True)
+def _grant_gitlab_access():
+    # The mutation endpoints now gate on the reviewer's GitLab access level
+    # (see docs/access-control.md); stub the lookup so it doesn't hit GitLab.
+    with mock_patch("app.core.gitlab_access.gitlab_access_level", return_value=50):
+        yield
+
+
 @pytest.fixture
 def client(db):
     def _override_get_db():

@@ -5,7 +5,7 @@ import type { FindingDetail, PatchDetail } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { DiffView } from "../components/DiffView";
 import { useConfirm } from "../components/ConfirmDialog";
-import { FalsePositiveButton, MergeButton, OverrideButton, ReadyButton } from "../components/PatchActionButtons";
+import { CloseButton, DisabledAction, FalsePositiveButton, MergeButton, OverrideButton, ReadyButton, ReopenButton, useCanReview } from "../components/PatchActionButtons";
 import { useI18n } from "../i18n";
 import { patchStateLabel, patchStateTag } from "../patchState";
 
@@ -73,13 +73,20 @@ export function FindingDetailPage() {
         </div>
       </div>
 
+      <ReviewBar finding={data} patch={latest} onDone={reload} />
+
       <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
         <div style={{ flex: "999 1 520px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
           {latest ? (
             <RemediationSection finding={data} patch={latest} diffMode={diffMode} onToggleDiff={setDiffMode} />
           ) : (
             <section className="card" style={{ borderStyle: "dashed" }}>
-              <h2>{t("findingDetail.noPatch")}</h2>
+              <h2 style={{ marginBottom: data.remediation_skip_reason ? 8 : 0 }}>{t("findingDetail.noPatch")}</h2>
+              {data.remediation_skip_reason && (
+                <p className="mu" style={{ fontSize: 13, maxWidth: 620 }}>
+                  {t(skipReasonDetailKey(data.remediation_skip_reason))}
+                </p>
+              )}
             </section>
           )}
 
@@ -100,19 +107,6 @@ export function FindingDetailPage() {
         </div>
 
         <aside style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
-          {(data.false_positive || canMarkFalsePositive(latest) || (latest && hasActions(latest))) && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {data.false_positive ? (
-                <FalsePositiveButton findingId={data.id} marked onDone={reload} />
-              ) : (
-                <>
-                  {latest && <PatchActions patch={latest} onDone={reload} />}
-                  {canMarkFalsePositive(latest) && <FalsePositiveButton findingId={data.id} marked={false} onDone={reload} />}
-                </>
-              )}
-            </section>
-          )}
-
           <section className="card">
             <dl className="kv">
               <dt>{t("findingDetail.classFile")}</dt>
@@ -156,14 +150,7 @@ function RemediationSection({
         </section>
       )}
 
-      {patch.fixed_code && (
-        <section aria-label={t("findingDetail.remediation.title")} className="vgrid">
-          <ValidationTile ok={patch.val01_compiles} okKey="syntaxValid" failKey="syntaxInvalid" neutralKey="syntaxPending" error={patch.val01_error ?? undefined} />
-          <ValidationTile ok={patch.val01_tests_pass} okKey="testsPass" failKey="testsFail" neutralKey="testsPending" />
-          <ValidationTile ok={patch.gate02_rule_cleared} okKey="ruleCleared" failKey="ruleStillFires" neutralKey="ruleCheckPending" />
-          <ValidationTile ok={patch.gate02_diff_in_scope} okKey="diffInScope" failKey="diffOutScope" neutralKey="diffCheckPending" />
-        </section>
-      )}
+      {patch.fixed_code && <ValidationSummary patch={patch} />}
 
       {patch.fixed_code && (
       <section>
@@ -210,6 +197,74 @@ function RemediationSection({
   );
 }
 
+/** The single decision the reviewer lands on, surfaced at the top of the page:
+ *  see the correction, then approve / discard without hunting through the page. */
+function ReviewBar({ finding, patch, onDone }: { finding: FindingDetail; patch: PatchDetail | null; onDone: () => void }) {
+  const { t } = useI18n();
+  const asFp = finding.false_positive;
+  const show = asFp || canMarkFalsePositive(patch) || (patch !== null && hasActions(patch));
+  if (!show) return null;
+  const review = !asFp && patch?.state === "needs_review";
+  return (
+    <section className={`card actionbar${review ? " review" : ""}`}>
+      {review && <div className="lead">{t("findingDetail.reviewReady")}</div>}
+      {asFp ? (
+        <FalsePositiveButton findingId={finding.id} marked onDone={onDone} />
+      ) : (
+        <>
+          {patch && <PatchActions patch={patch} onDone={onDone} />}
+          {canMarkFalsePositive(patch) && <FalsePositiveButton findingId={finding.id} marked={false} onDone={onDone} />}
+        </>
+      )}
+    </section>
+  );
+}
+
+function ValidationSummary({ patch }: { patch: PatchDetail }) {
+  const { t } = useI18n();
+  const checks = [
+    { ok: patch.val01_compiles, okKey: "syntaxValid", failKey: "syntaxInvalid", neutralKey: "syntaxPending", error: patch.val01_error ?? undefined },
+    { ok: patch.val01_tests_pass, okKey: "testsPass", failKey: "testsFail", neutralKey: "testsPending", error: undefined },
+    { ok: patch.gate02_rule_cleared, okKey: "ruleCleared", failKey: "ruleStillFires", neutralKey: "ruleCheckPending", error: undefined },
+    { ok: patch.gate02_diff_in_scope, okKey: "diffInScope", failKey: "diffOutScope", neutralKey: "diffCheckPending", error: undefined },
+  ];
+  const total = checks.length;
+  const failed = checks.filter((c) => c.ok === false).length;
+  const pending = failed === 0 && checks.some((c) => c.ok === null);
+  const state = failed > 0 ? "bad" : pending ? "wait" : "ok";
+  const [open, setOpen] = useState(state !== "ok");
+  const label =
+    failed > 0
+      ? t("findingDetail.remediation.checksFailed", { failed, total })
+      : pending
+        ? t("findingDetail.remediation.checksPending")
+        : t("findingDetail.remediation.checksAllPass", { total });
+  return (
+    <section className="card" aria-label={t("findingDetail.remediation.title")}>
+      <div className={`vsum ${state}`}>
+        <span className="dot2" aria-hidden="true" />
+        <b>{label}</b>
+        <button
+          type="button"
+          className="btn sm gh"
+          style={{ marginLeft: "auto" }}
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          {open ? t("findingDetail.remediation.checksHide") : t("findingDetail.remediation.checksDetails")}
+        </button>
+      </div>
+      {open && (
+        <div className="vgrid" style={{ marginTop: 14 }}>
+          {checks.map((c) => (
+            <ValidationTile key={c.okKey} ok={c.ok} okKey={c.okKey} failKey={c.failKey} neutralKey={c.neutralKey} error={c.error} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ValidationTile({
   ok, okKey, failKey, neutralKey, error,
 }: {
@@ -245,6 +300,19 @@ function ValidationTile({
       <div className="mu" style={{ fontWeight: 600 }}>{t(`findingDetail.remediation.${neutralKey}`)}</div>
     </div>
   );
+}
+
+// RF-GATE-01 skip reasons → a sentence explaining why no patch was attempted.
+const SKIP_REASON_DETAIL: Record<string, string> = {
+  below_severity_threshold: "findingDetail.skipSeverityDetail",
+  low_confidence: "findingDetail.skipConfidenceDetail",
+  excluded_path: "findingDetail.skipExcludedPathDetail",
+  excluded_rule: "findingDetail.skipExcludedRuleDetail",
+  duplicate_location: "findingDetail.skipDuplicateDetail",
+};
+
+function skipReasonDetailKey(reason: string): string {
+  return SKIP_REASON_DETAIL[reason] ?? "findingDetail.skipUnknownDetail";
 }
 
 function engineLabel(engine: string, t: ReturnType<typeof useI18n>["t"]): string {
@@ -300,12 +368,20 @@ function PatchActions({ patch, onDone }: { patch: PatchDetail; onDone: () => voi
           {patch.mr_draft
             ? <ReadyButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
             : <MergeButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />}
+          <CloseButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
           {viewPr(false)}
         </>
       );
     case "merged":
-    case "closed":
       return <>{viewPr(true)}</>;
+    case "closed":
+      if (mrIid === null) return null;
+      return (
+        <>
+          <ReopenButton patchId={patch.id} mrIid={mrIid} onDone={onDone} />
+          {viewPr(false)}
+        </>
+      );
     case "needs_review":
       return <ReviewActions patchId={patch.id} onDone={onDone} />;
     case "rejected":
@@ -318,6 +394,7 @@ function PatchActions({ patch, onDone }: { patch: PatchDetail; onDone: () => voi
 
 function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => void }) {
   const { t } = useI18n();
+  const canReview = useCanReview();
   const [confirm, dialog] = useConfirm();
   const [busy, setBusy] = useState<"approve" | "discard" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -354,6 +431,15 @@ function ReviewActions({ patchId, onDone }: { patchId: string; onDone: () => voi
     } finally {
       setBusy(null);
     }
+  }
+
+  if (!canReview) {
+    return (
+      <>
+        <DisabledAction label={t("findingDetail.approvePr")} />
+        <DisabledAction label={t("findingDetail.discardPatch")} className="btn sm gh" />
+      </>
+    );
   }
 
   return (
