@@ -215,6 +215,8 @@ export type RepositoryConfiguration = {
   severity_threshold: SeverityThreshold;
   exclusion_paths: string[];
   excluded_rules: string[];
+  output_language: string;
+  confidence_threshold: number | null;
 };
 
 export type RepositoryConfigurationUpdate = Partial<Omit<RepositoryConfiguration, "repository_id">>;

@@ -336,6 +336,10 @@ export const es: Dictionary = {
       severityTitle: "Umbral de severidad",
       severityDesc: "Por debajo, no se envían al modelo.",
       autoPublishTitle: "Confianza para publicar sin Draft",
+      outputLanguageTitle: "Lenguaje objetivo",
+      outputLanguageDesc: "Lenguaje de programación del repositorio, para contextualizar al modelo.",
+      confidenceThresholdTitle: "Umbral de confianza",
+      confidenceThresholdDesc: "Confianza mínima para publicar un fix automáticamente como PR (sobreescribe el valor global).",
     },
     integrations: {
       gitlab: "GitLab",

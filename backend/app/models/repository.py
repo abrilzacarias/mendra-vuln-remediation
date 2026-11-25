@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, TimestampMixin, new_uuid
+from app.models.base import Base, EncryptedString, TimestampMixin, new_uuid
 
 
 class Repository(Base, TimestampMixin):
@@ -13,7 +13,9 @@ class Repository(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
     gitlab_project_id: Mapped[int | None] = mapped_column(nullable=True)
-    webhook_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # RF-SEC-01: encrypted at rest via Fernet (same mechanism as User.gitlab_access_token).
+    # Widened to 1024 to fit the Fernet envelope (~1.4x base64 of a 32-byte token).
+    webhook_secret: Mapped[str | None] = mapped_column(EncryptedString(1024), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     scan_runs: Mapped[list[ScanRun]] = relationship(back_populates="repository")

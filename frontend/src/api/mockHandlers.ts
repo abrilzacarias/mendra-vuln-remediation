@@ -204,6 +204,8 @@ const repoConfig: RepositoryConfiguration = {
   severity_threshold: "MEDIUM",
   exclusion_paths: ["tests/fixtures/**", "docs/**"],
   excluded_rules: [],
+  output_language: "python",
+  confidence_threshold: null,
 };
 
 const systemRuntime: SystemRuntime = {

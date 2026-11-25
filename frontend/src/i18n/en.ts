@@ -343,6 +343,10 @@ export const en = {
       severityTitle: "Severity threshold",
       severityDesc: "Below this, findings are not sent to the model.",
       autoPublishTitle: "Confidence to publish without Draft",
+      outputLanguageTitle: "Target language",
+      outputLanguageDesc: "Programming language used to give context to the model.",
+      confidenceThresholdTitle: "Confidence threshold",
+      confidenceThresholdDesc: "Minimum confidence to auto-publish a fix as a PR (overrides global default).",
     },
     integrations: {
       gitlab: "GitLab",

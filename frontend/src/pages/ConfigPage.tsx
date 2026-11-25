@@ -14,6 +14,7 @@ import { useRepos } from "../repos/RepoContext";
 type SaveState = "idle" | "saving" | "saved" | "error";
 
 const SEVERITY_LEVELS: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
+const LANGUAGE_OPTIONS = ["python", "javascript", "typescript", "java", "go", "ruby", "other"];
 
 export function ConfigPage() {
   const { t, locale, setLocale } = useI18n();
@@ -116,6 +117,8 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
       severity_threshold: draft.severity_threshold,
       exclusion_paths: draft.exclusion_paths,
       excluded_rules: draft.excluded_rules,
+      output_language: draft.output_language,
+      confidence_threshold: draft.confidence_threshold,
     };
     setSaveState("saving");
     setSaveError(null);
@@ -182,6 +185,46 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="set" style={{ marginTop: 14 }}>
+          <div className="l">
+            <b>{t("config.policy.outputLanguageTitle")}</b>
+            <span>{t("config.policy.outputLanguageDesc")}</span>
+          </div>
+          <select
+            className="fld"
+            value={LANGUAGE_OPTIONS.includes(draft.output_language) ? draft.output_language : "other"}
+            onChange={(e) => patch("output_language", e.target.value)}
+            aria-label={t("config.policy.outputLanguageTitle")}
+            style={{ minWidth: 140 }}
+          >
+            {LANGUAGE_OPTIONS.map((lang) => (
+              <option key={lang} value={lang}>{lang}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="set" style={{ marginTop: 14 }}>
+          <div className="l">
+            <b>{t("config.policy.confidenceThresholdTitle")}</b>
+            <span>{t("config.policy.confidenceThresholdDesc")}</span>
+          </div>
+          <input
+            type="number"
+            className="fld mono"
+            min={0}
+            max={1}
+            step={0.1}
+            value={draft.confidence_threshold ?? ""}
+            onChange={(e) => {
+              const v = e.target.value === "" ? null : parseFloat(e.target.value);
+              patch("confidence_threshold", v);
+            }}
+            placeholder="0.85"
+            aria-label={t("config.policy.confidenceThresholdTitle")}
+            style={{ minWidth: 80, maxWidth: 100 }}
+          />
         </div>
       </section>
 
@@ -349,6 +392,8 @@ function shallowEqual(a: RepositoryConfiguration, b: RepositoryConfiguration): b
   if (a.severity_threshold !== b.severity_threshold) return false;
   if (!arrayEqual(a.exclusion_paths, b.exclusion_paths)) return false;
   if (!arrayEqual(a.excluded_rules, b.excluded_rules)) return false;
+  if (a.output_language !== b.output_language) return false;
+  if (a.confidence_threshold !== b.confidence_threshold) return false;
   return true;
 }
 

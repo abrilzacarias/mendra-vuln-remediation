@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import current_user
 from app.core.config import settings as app_settings
 from app.core.database import get_db
+from app.core.gitlab_access import assert_repo_access
 from app.core.telemetry import log_event
 from app.models.repository import Configuration, Repository
 from app.models.user import User
@@ -34,6 +35,8 @@ class ConfigurationResponse(BaseModel):
     severity_threshold: str
     exclusion_paths: list[str]
     excluded_rules: list[str]
+    output_language: str
+    confidence_threshold: float | None
 
 
 class ConfigurationUpdate(BaseModel):
@@ -44,6 +47,10 @@ class ConfigurationUpdate(BaseModel):
     severity_threshold: str | None = Field(default=None, pattern="^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$")
     exclusion_paths: list[str] | None = None
     excluded_rules: list[str] | None = None
+    output_language: str | None = None
+    # RF-CFG-01: per-repo override for the auto-publish confidence threshold.
+    # NULL = fall back to decision.DEFAULT_AUTO_CONFIDENCE (0.85).
+    confidence_threshold: float | None = None
 
 
 class SystemRuntimeResponse(BaseModel):
@@ -80,6 +87,8 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
         severity_threshold=c.severity_threshold,
         exclusion_paths=list(c.exclusion_paths or []),
         excluded_rules=list(c.excluded_rules or []),
+        output_language=c.output_language,
+        confidence_threshold=c.confidence_threshold,
     )
 
 
@@ -93,11 +102,12 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
 def get_configuration(
     repository_id: str,
     db: Session = Depends(get_db),
-    _: User = Depends(current_user),
+    user: User = Depends(current_user),
 ):
     repo = db.get(Repository, repository_id)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    assert_repo_access(db, repo, user)
     config = _get_or_create_config(repo, db)
     return _to_response(config)
 
@@ -115,6 +125,7 @@ def update_configuration(
     repo = db.get(Repository, repository_id)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    assert_repo_access(db, repo, user)
     config = _get_or_create_config(repo, db)
 
     changes: dict[str, object] = {}
