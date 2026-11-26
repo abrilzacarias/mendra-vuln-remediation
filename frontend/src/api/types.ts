@@ -218,6 +218,10 @@ export type RepositoryConfiguration = {
   min_engine_confidence: EngineConfidence;
   exclusion_paths: string[];
   excluded_rules: string[];
+  output_language: string;
+  confidence_threshold: number | null;
+  project_context: boolean;
+  project_context_budget: number;
   // null = this repo uses the deployment default sampling.
   llm_temperature: number | null;
   llm_top_p: number | null;

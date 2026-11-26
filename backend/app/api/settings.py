@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import current_user
 from app.core.config import settings as app_settings
 from app.core.database import get_db
-from app.core.gitlab_access import CONFIGURE_LEVEL, assert_repo_access
+from app.core.gitlab_access import CONFIGURE_LEVEL, REVIEW_LEVEL, assert_repo_access
 from app.core.telemetry import log_event
 from app.models.repository import Configuration, Repository
 from app.models.user import User
@@ -38,9 +38,11 @@ class ConfigurationResponse(BaseModel):
     min_engine_confidence: str
     exclusion_paths: list[str]
     excluded_rules: list[str]
+    output_language: str
+    confidence_threshold: float | None
     project_context: bool
     project_context_budget: int
-    # NULL = this repo uses the deployment default (settings.llm_*).
+    # RF-CFG-01: NULL = this repo uses the deployment default (settings.llm_*).
     llm_temperature: float | None = None
     llm_top_p: float | None = None
 
@@ -54,12 +56,15 @@ class ConfigurationUpdate(BaseModel):
     min_engine_confidence: str | None = Field(default=None, pattern="^(LOW|MEDIUM|HIGH)$")
     exclusion_paths: list[str] | None = None
     excluded_rules: list[str] | None = None
+    output_language: str | None = None
+    # RF-CFG-01: per-repo override for the auto-publish confidence threshold.
+    # NULL = fall back to decision.DEFAULT_AUTO_CONFIDENCE (0.85).
+    confidence_threshold: float | None = None
     project_context: bool | None = None
     # Upper bound keeps the block well inside the 8192 window next to the
     # system prompt, few-shot and target unit.
     project_context_budget: int | None = Field(default=None, ge=0, le=4096)
     # Per-repo sampling override; send null to clear it (back to the default).
-    # temperature range follows Ollama/Qwen; top_p is a probability mass.
     llm_temperature: float | None = Field(default=None, ge=0, le=2)
     llm_top_p: float | None = Field(default=None, ge=0, le=1)
 
@@ -100,6 +105,8 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
         min_engine_confidence=c.min_engine_confidence,
         exclusion_paths=list(c.exclusion_paths or []),
         excluded_rules=list(c.excluded_rules or []),
+        output_language=c.output_language,
+        confidence_threshold=c.confidence_threshold,
         project_context=c.project_context,
         project_context_budget=c.project_context_budget,
         llm_temperature=c.llm_temperature,
@@ -117,11 +124,12 @@ def _to_response(c: Configuration) -> ConfigurationResponse:
 def get_configuration(
     repository_id: str,
     db: Session = Depends(get_db),
-    _: User = Depends(current_user),
+    user: User = Depends(current_user),
 ):
     repo = db.get(Repository, repository_id)
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
+    assert_repo_access(user, repo, db, REVIEW_LEVEL)
     config = _get_or_create_config(repo, db)
     return _to_response(config)
 

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.gitlab_oauth import fresh_access_token
+from app.core.telemetry import log_event
 from app.models.repository import Repository
 from app.models.user import User
 
@@ -66,6 +67,7 @@ def assert_repo_access(user: User, repo: Repository, db: Session, min_level: int
     """Raise 403 unless `user` holds at least `min_level` on `repo`. Returns the
     resolved level so callers can reuse it.
 
+    RF-AUT-01: denied access is recorded in the event log before raising.
     A repo with no GitLab project link was created out-of-band and carries no
     inherited authority to check, so we do not block — GitLab is not in the loop.
     """
@@ -73,5 +75,12 @@ def assert_repo_access(user: User, repo: Repository, db: Session, min_level: int
         return OWNER
     level = gitlab_access_level(user, repo.gitlab_project_id, db)
     if level < min_level:
+        log_event(db, "repository", repo.id, "access_denied", {
+            "actor_user_id": user.id,
+            "actor_username": user.username,
+            "gitlab_level": level,
+            "required_level": min_level,
+        })
+        db.commit()
         raise HTTPException(403, "Insufficient GitLab access for this action")
     return level

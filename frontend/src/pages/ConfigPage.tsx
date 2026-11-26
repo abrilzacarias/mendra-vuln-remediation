@@ -16,6 +16,7 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 
 const SEVERITY_LEVELS: SeverityThreshold[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 const CONFIDENCE_LEVELS: EngineConfidence[] = ["LOW", "MEDIUM", "HIGH"];
+const LANGUAGE_OPTIONS = ["python", "javascript", "typescript", "java", "go", "ruby", "other"];
 
 export function ConfigPage() {
   const { t, locale, setLocale } = useI18n();
@@ -122,6 +123,8 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
       min_engine_confidence: draft.min_engine_confidence,
       exclusion_paths: draft.exclusion_paths,
       excluded_rules: draft.excluded_rules,
+      output_language: draft.output_language,
+      confidence_threshold: draft.confidence_threshold,
       llm_temperature: draft.llm_temperature,
       llm_top_p: draft.llm_top_p,
     };
@@ -212,7 +215,47 @@ function RepoConfigForm({ initial, repositoryId }: { initial: RepositoryConfigur
           </div>
         </div>
 
-        <div className="set" style={{ alignItems: "flex-start" }}>
+        <div className="set" style={{ marginTop: 14 }}>
+          <div className="l">
+            <b>{t("config.policy.outputLanguageTitle")}</b>
+            <span>{t("config.policy.outputLanguageDesc")}</span>
+          </div>
+          <select
+            className="fld"
+            value={LANGUAGE_OPTIONS.includes(draft.output_language) ? draft.output_language : "other"}
+            onChange={(e) => patch("output_language", e.target.value)}
+            aria-label={t("config.policy.outputLanguageTitle")}
+            style={{ minWidth: 140 }}
+          >
+            {LANGUAGE_OPTIONS.map((lang) => (
+              <option key={lang} value={lang}>{lang}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="set" style={{ marginTop: 14 }}>
+          <div className="l">
+            <b>{t("config.policy.confidenceThresholdTitle")}</b>
+            <span>{t("config.policy.confidenceThresholdDesc")}</span>
+          </div>
+          <input
+            type="number"
+            className="fld mono"
+            min={0}
+            max={1}
+            step={0.1}
+            value={draft.confidence_threshold ?? ""}
+            onChange={(e) => {
+              const v = e.target.value === "" ? null : parseFloat(e.target.value);
+              patch("confidence_threshold", v);
+            }}
+            placeholder="0.85"
+            aria-label={t("config.policy.confidenceThresholdTitle")}
+            style={{ minWidth: 80, maxWidth: 100 }}
+          />
+        </div>
+
+        <div className="set" style={{ alignItems: "flex-start", marginTop: 14 }}>
           <div className="l">
             <b>{t("config.policy.samplingTitle")}</b>
             <span>{t("config.policy.samplingDesc")}</span>
@@ -445,6 +488,8 @@ function shallowEqual(a: RepositoryConfiguration, b: RepositoryConfiguration): b
   if (a.min_engine_confidence !== b.min_engine_confidence) return false;
   if (!arrayEqual(a.exclusion_paths, b.exclusion_paths)) return false;
   if (!arrayEqual(a.excluded_rules, b.excluded_rules)) return false;
+  if (a.output_language !== b.output_language) return false;
+  if (a.confidence_threshold !== b.confidence_threshold) return false;
   if (a.llm_temperature !== b.llm_temperature) return false;
   if (a.llm_top_p !== b.llm_top_p) return false;
   return true;

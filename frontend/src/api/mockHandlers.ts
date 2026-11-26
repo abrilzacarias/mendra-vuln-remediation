@@ -206,6 +206,10 @@ const repoConfig: RepositoryConfiguration = {
   min_engine_confidence: "MEDIUM",
   exclusion_paths: ["tests/fixtures/**", "docs/**"],
   excluded_rules: [],
+  output_language: "python",
+  confidence_threshold: null,
+  project_context: false,
+  project_context_budget: 1024,
   llm_temperature: null,
   llm_top_p: null,
 };
