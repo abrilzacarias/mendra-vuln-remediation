@@ -78,3 +78,77 @@ def test_callback_rejects_bad_state(client):
 def test_callback_rejects_missing_code(client):
     r = client.get("/api/v1/auth/gitlab/callback?state=anything")
     assert r.status_code == 400
+
+
+# ── email / password accounts ────────────────────────────────────────────────
+
+
+def test_register_creates_account_and_session(client):
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "Alice@Example.com", "password": "hunter2hunter", "name": "Alice"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["email"] == "Alice@Example.com"
+    assert body["name"] == "Alice"
+    # A fresh email account has no GitLab identity yet — this drives onboarding.
+    assert body["has_gitlab"] is False
+    # The register call established a session, so /me now resolves on the same client.
+    me = client.get("/api/v1/auth/me")
+    assert me.status_code == 200
+    assert me.json()["id"] == body["id"]
+
+
+def test_register_rejects_duplicate_email(client):
+    payload = {"email": "dup@example.com", "password": "longenough1"}
+    assert client.post("/api/v1/auth/register", json=payload).status_code == 200
+    # Case-insensitive: the normalized email collides.
+    second = client.post(
+        "/api/v1/auth/register",
+        json={"email": "DUP@example.com", "password": "longenough1"},
+    )
+    assert second.status_code == 409
+
+
+def test_register_rejects_short_password(client):
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "shorty@example.com", "password": "short"},
+    )
+    assert r.status_code == 422
+
+
+def test_register_rejects_invalid_email(client):
+    r = client.post(
+        "/api/v1/auth/register",
+        json={"email": "not-an-email", "password": "longenough1"},
+    )
+    assert r.status_code == 422
+
+
+def test_login_succeeds_after_register(client):
+    client.post(
+        "/api/v1/auth/register",
+        json={"email": "bob@example.com", "password": "correcthorse"},
+    )
+    client.post("/api/v1/auth/logout")
+    r = client.post(
+        "/api/v1/auth/login",
+        json={"email": "bob@example.com", "password": "correcthorse"},
+    )
+    assert r.status_code == 200
+    assert r.json()["email"] == "bob@example.com"
+
+
+def test_login_rejects_wrong_password(client):
+    client.post(
+        "/api/v1/auth/register",
+        json={"email": "carol@example.com", "password": "correcthorse"},
+    )
+    client.post("/api/v1/auth/logout")
+    r = client.post(
+        "/api/v1/auth/login",
+        json={"email": "carol@example.com", "password": "wrongpassword"},
+    )
+    assert r.status_code == 401

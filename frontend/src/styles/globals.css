@@ -1417,3 +1417,53 @@ a.frow:hover { background: var(--surface); }
   .lp-hero-copy, .lp-art { animation: none; }
   .lp-window-view img { transition: none; }
 }
+
+/* ── printable reports ──────────────────────────────────────────────────────
+   Rendered through a portal to <body> so the on-screen overlay sits above the
+   app chrome, and @media print can hide #root and print only the document. */
+.report-overlay {
+  position: fixed; inset: 0; z-index: 2000;
+  overflow: auto; background: var(--bg);
+  display: flex; flex-direction: column; align-items: center;
+}
+.report-bar {
+  position: sticky; top: 0; z-index: 1; width: 100%;
+  display: flex; justify-content: center; gap: 10px;
+  padding: 12px 16px; background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.report {
+  width: 100%; max-width: 920px; padding: 32px 28px 64px;
+  color: var(--text);
+}
+.report-head { border-bottom: 2px solid var(--border-strong); padding-bottom: 16px; margin-bottom: 24px; }
+.report-head h1 { font-size: 24px; margin: 0; }
+.report-head .report-sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.report-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 24px; margin-top: 16px; }
+.report-meta div { font-size: 13px; }
+.report-meta dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.report-meta dd { margin: 2px 0 0; font-weight: 500; }
+.report section { margin-bottom: 28px; break-inside: avoid; }
+.report section > h2 { font-size: 16px; margin: 0 0 12px; }
+.rtable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.rtable th, .rtable td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--row-border); vertical-align: top; }
+.rtable th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); border-bottom: 1px solid var(--border-strong); }
+.rtable tr { break-inside: avoid; }
+.report-sevbar { display: flex; flex-wrap: wrap; gap: 10px; }
+.report-sevbar .sevtile { flex: 1 1 120px; }
+.report-empty { color: var(--muted); font-size: 13px; }
+
+@media print {
+  #root { display: none !important; }
+  .report-overlay { position: static; overflow: visible; background: #fff; display: block; }
+  .report-bar { display: none !important; }
+  .report { max-width: none; padding: 0; color: #000; }
+  .report-head { border-color: #000; }
+  .report-head .report-sub, .report-meta dt { color: #333; }
+  .rtable th { color: #333; border-color: #000; }
+  .rtable th, .rtable td { border-color: #ccc; }
+  .report .sevtile { min-height: 0; color: #000; }
+  .report .sevtile b { color: #000; }
+  a { color: #000; text-decoration: none; }
+}
+@page { margin: 16mm 14mm; }

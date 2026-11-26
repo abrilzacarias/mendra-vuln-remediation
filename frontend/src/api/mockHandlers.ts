@@ -191,8 +191,8 @@ const metrics: MetricsResponse = {
     { key: "median_time", label: "Median detection → PR", value: 182, unit: "seconds" },
   ],
   breakdown: [
-    { engine: "semgrep", rule_cleared_proxy_pct: 0.88, tn_pct: null, syntactic_pct: 0.96, functional_pct: 0.83, median_time_seconds: 165, sample_size: 28 },
-    { engine: "trivy", rule_cleared_proxy_pct: 0.82, tn_pct: null, syntactic_pct: 0.93, functional_pct: 0.78, median_time_seconds: 210, sample_size: 15 },
+    { engine: "semgrep", rule_cleared_proxy_pct: 0.88, syntactic_pct: 0.96, functional_pct: 0.83, median_time_seconds: 165, sample_size: 28 },
+    { engine: "trivy", rule_cleared_proxy_pct: 0.82, syntactic_pct: 0.93, functional_pct: 0.78, median_time_seconds: 210, sample_size: 15 },
   ],
 };
 
@@ -266,7 +266,7 @@ export async function mockRequest(method: string, path: string): Promise<unknown
 
   // auth
   if (method === "GET" && p === "/api/v1/auth/me")
-    return delay({ id: "0", username: "dev", email: "dev@local", name: "Dev User", avatar_url: null });
+    return delay({ id: "0", username: "dev", email: "dev@local", name: "Dev User", avatar_url: null, has_gitlab: true });
 
   // dashboard
   if (method === "GET" && p === "/api/v1/dashboard")

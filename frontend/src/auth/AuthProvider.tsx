@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { authApi, type AuthUser } from "../api/auth";
+import { authApi, type AuthUser, type LoginPayload, type RegisterPayload } from "../api/auth";
 import { ApiError } from "../api/client";
 
 type Status = "loading" | "authenticated" | "anonymous";
@@ -7,7 +7,9 @@ type Status = "loading" | "authenticated" | "anonymous";
 type AuthValue = {
   status: Status;
   user: AuthUser | null;
-  login: () => void;
+  loginWithGitLab: (next?: string) => void;
+  loginWithPassword: (body: LoginPayload) => Promise<AuthUser>;
+  register: (body: RegisterPayload) => Promise<AuthUser>;
   logout: () => Promise<void>;
   reload: () => Promise<void>;
 };
@@ -40,9 +42,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  const login = useCallback(() => {
+  const loginWithGitLab = useCallback((next?: string) => {
     // Full-page nav because OAuth needs the browser to leave the SPA.
-    window.location.href = authApi.loginUrl();
+    window.location.href = authApi.gitlabLoginUrl(next);
+  }, []);
+
+  const loginWithPassword = useCallback(async (body: LoginPayload) => {
+    const u = await authApi.login(body);
+    setUser(u);
+    setStatus("authenticated");
+    return u;
+  }, []);
+
+  const register = useCallback(async (body: RegisterPayload) => {
+    const u = await authApi.register(body);
+    setUser(u);
+    setStatus("authenticated");
+    return u;
   }, []);
 
   const logout = useCallback(async () => {
@@ -51,12 +67,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore — we'll clear local state anyway */
     }
+    // Drop the per-account repo selection so the next account doesn't inherit
+    // the prior user's selected repo and read as "the account I had before".
+    try {
+      localStorage.removeItem("mendra:selectedRepoId");
+    } catch {
+      /* ignore */
+    }
     setUser(null);
     setStatus("anonymous");
   }, []);
 
   return (
-    <AuthContext.Provider value={{ status, user, login, logout, reload }}>
+    <AuthContext.Provider
+      value={{ status, user, loginWithGitLab, loginWithPassword, register, logout, reload }}
+    >
       {children}
     </AuthContext.Provider>
   );

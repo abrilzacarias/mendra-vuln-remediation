@@ -4,12 +4,17 @@ import { metricsApi } from "../api/endpoints";
 import type { KpiValue, MetricsResponse } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
+import { MetricsReport } from "../reports/MetricsReport";
 
 type Period = "4w" | "12w" | "6mo";
 
 export function MetricsPage() {
   const { t, num, plural } = useI18n();
+  const repos = useRepos();
+  const repoName = repos.status === "ready" ? repos.selected?.name ?? null : null;
   const [period, setPeriod] = useState<Period>("12w");
+  const [printing, setPrinting] = useState(false);
   const { status, data, error, reload } = useAsync<MetricsResponse>(() => metricsApi.get(period), [period]);
 
   return (
@@ -21,14 +26,23 @@ export function MetricsPage() {
           </div>
           <h1 style={{ marginTop: 2 }}>{t("metrics.title")}</h1>
         </div>
-        <div className="seg" role="group" aria-label="Period">
-          {(["4w", "12w", "6mo"] as const).map((p) => (
-            <button key={p} type="button" className={period === p ? "on" : ""} aria-pressed={period === p} onClick={() => setPeriod(p)}>
-              {t(`metrics.period${p === "4w" ? "4w" : p === "12w" ? "12w" : "6mo"}`)}
-            </button>
-          ))}
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <div className="seg" role="group" aria-label="Period">
+            {(["4w", "12w", "6mo"] as const).map((p) => (
+              <button key={p} type="button" className={period === p ? "on" : ""} aria-pressed={period === p} onClick={() => setPeriod(p)}>
+                {t(`metrics.period${p === "4w" ? "4w" : p === "12w" ? "12w" : "6mo"}`)}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="btn sm" disabled={status !== "ok"} onClick={() => setPrinting(true)}>
+            {t("report.export")}
+          </button>
         </div>
       </div>
+
+      {printing && status === "ok" && data && (
+        <MetricsReport data={data} period={period} repoName={repoName} onClose={() => setPrinting(false)} />
+      )}
 
       {status === "loading" && (
         <section className="card"><div className="mu">{t("metrics.loading")}</div></section>

@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
+import { ApiError } from "../api/client";
 import { useI18n } from "../i18n";
 
 // ── SVG assets ─────────────────────────────────────────────────────────────
@@ -74,6 +76,20 @@ const GitLabTanuki = (
   </svg>
 );
 
+const EyeOpen = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const EyeOff = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+    <path d="M6.6 6.6A18.5 18.5 0 0 0 1 12s4 8 11 8a9.1 9.1 0 0 0 5.4-1.6M1 1l22 22" />
+  </svg>
+);
+
 const Icon = {
   self: (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -101,10 +117,15 @@ const Icon = {
 // ── page ───────────────────────────────────────────────────────────────────
 
 export function LoginPage() {
-  const { status, login, user } = useAuth();
+  const { status, user } = useAuth();
 
+  // Route by capability, not a fixed target: an account that has not linked
+  // GitLab yet (a fresh email registration) goes to onboarding to connect it;
+  // a fully set-up account goes to the dashboard. Driving the redirect off
+  // state here (rather than an imperative navigate after submit) avoids racing
+  // the re-render this same guard triggers once auth state flips.
   if (status === "authenticated" && user) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={user.has_gitlab ? "/dashboard" : "/onboarding"} replace />;
   }
 
   return (
@@ -116,7 +137,7 @@ export function LoginPage() {
       color: "var(--text)",
     }}>
       <BrandPane />
-      <FormPane onSignIn={login} loading={status === "loading"} />
+      <FormPane />
     </div>
   );
 }
@@ -233,8 +254,48 @@ function Feature({ icon, title, desc }: { icon: React.ReactNode; title: string; 
 
 // ── right pane (login form) ────────────────────────────────────────────────
 
-function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolean }) {
+type Mode = "signin" | "register";
+
+function FormPane() {
   const { t } = useI18n();
+  const { loginWithGitLab, loginWithPassword, register } = useAuth();
+
+  const [mode, setMode] = useState<Mode>("signin");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const isRegister = mode === "register";
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    setError(null);
+  }
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      // On success the auth state flips to "authenticated" and the guard at the
+      // top of LoginPage redirects (onboarding if GitLab isn't linked yet).
+      if (isRegister) {
+        await register({ email, password, name: name.trim() || undefined });
+      } else {
+        await loginWithPassword({ email, password });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof ApiError && typeof err.body === "object" && err.body !== null && "detail" in err.body
+          ? String((err.body as { detail: unknown }).detail)
+          : t("login.genericError");
+      setError(msg);
+      setBusy(false);
+    }
+  }
 
   return (
     <section
@@ -254,27 +315,113 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
         maxWidth: 360,
         display: "flex",
         flexDirection: "column",
-        gap: 28,
+        gap: 24,
       }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <h2 style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.01em", margin: 0 }}>
-            {t("login.title")}
+            {isRegister ? t("login.registerTitle") : t("login.title")}
           </h2>
           <p style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--muted)", margin: 0 }}>
-            {t("login.subtitle")}
+            {isRegister ? t("login.registerSubtitle") : t("login.subtitle")}
           </p>
+        </div>
+
+        <form onSubmit={onSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {isRegister && (
+            <Field label={t("login.nameLabel")}>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("login.namePlaceholder")}
+                autoComplete="name"
+              />
+            </Field>
+          )}
+          <Field label={t("login.emailLabel")}>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoComplete="email"
+            />
+          </Field>
+          <Field label={t("login.passwordLabel")} hint={isRegister ? t("login.passwordHint") : undefined}>
+            <input
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={isRegister ? 8 : undefined}
+              autoComplete={isRegister ? "new-password" : "current-password"}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
+              style={{
+                flex: "none",
+                display: "flex",
+                alignItems: "center",
+                background: "none",
+                border: 0,
+                padding: 0,
+                marginLeft: 8,
+                color: "var(--dim)",
+                cursor: "pointer",
+              }}
+            >
+              {showPassword ? EyeOff : EyeOpen}
+            </button>
+          </Field>
+
+          {error && <p className="ob-err" role="alert" style={{ margin: 0 }}>{error}</p>}
+
+          <button
+            type="submit"
+            className="btn pri w"
+            disabled={busy}
+            style={{ height: 44, fontSize: 14.5 }}
+          >
+            {isRegister ? t("login.submitRegister") : t("login.submitSignIn")}
+          </button>
+        </form>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12, color: "var(--dim)", fontSize: 12.5 }}>
+          <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
+          {t("login.orDivider")}
+          <span style={{ flex: 1, height: 1, background: "var(--border)" }} />
         </div>
 
         <button
           type="button"
           className="btn ok w"
-          onClick={onSignIn}
-          disabled={loading}
+          onClick={() => loginWithGitLab()}
+          disabled={busy}
           style={{ gap: 10, height: 44, fontSize: 14.5 }}
         >
           {GitLabTanuki}
           {t("login.signInWithGitLab")}
         </button>
+
+        <p style={{ fontSize: 13.5, color: "var(--muted)", margin: 0, textAlign: "center" }}>
+          {isRegister ? t("login.haveAccount") : t("login.noAccount")}{" "}
+          <button
+            type="button"
+            onClick={() => switchMode(isRegister ? "signin" : "register")}
+            style={{
+              background: "none",
+              border: 0,
+              padding: 0,
+              color: "var(--accent-weak)",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            {isRegister ? t("login.signInLink") : t("login.signUpLink")}
+          </button>
+        </p>
       </div>
 
       <p style={{
@@ -291,5 +438,15 @@ function FormPane({ onSignIn, loading }: { onSignIn: () => void; loading: boolea
         {t("login.footer")}
       </p>
     </section>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <span style={{ fontSize: 13, fontWeight: 500, color: "var(--muted)" }}>{label}</span>
+      <span className="fld">{children}</span>
+      {hint && <span style={{ fontSize: 12, color: "var(--dim)" }}>{hint}</span>}
+    </label>
   );
 }

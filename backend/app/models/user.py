@@ -63,25 +63,39 @@ user_repositories = Table(
 
 
 class User(Base, TimestampMixin):
-    """GitLab-authenticated dashboard user.
+    """Dashboard user — authenticated either by GitLab OAuth (RF-LOG-01) or by
+    local email/password.
 
-    We store the user's GitLab access token so Mendra can list their accessible
-    repositories and register webhooks on their behalf. The token is per-user,
-    not shared; self-hosted deployments trust the DB.
+    The GitLab fields are nullable because an email/password account exists
+    before any GitLab identity is attached: the user registers, lands on
+    onboarding, and only then links GitLab (which populates `gitlab_user_id`
+    and the token) to gain repo access. Email accounts carry `email_normalized`
+    + `password_hash`; a pure-OAuth account leaves those null. The token is
+    per-user, not shared; self-hosted deployments trust the DB.
     """
 
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    gitlab_user_id: Mapped[int] = mapped_column(unique=True, nullable=False, index=True)
+    # Nullable so email/password accounts can exist before GitLab is linked.
+    # Postgres treats NULLs as distinct, so the unique index still allows many
+    # not-yet-linked accounts.
+    gitlab_user_id: Mapped[int | None] = mapped_column(unique=True, nullable=True, index=True)
     username: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Lowercased email used as the login key for local accounts (unique).
+    email_normalized: Mapped[str | None] = mapped_column(
+        String(255), unique=True, nullable=True, index=True
+    )
+    # PBKDF2 hash (see app/core/passwords.py). Null for pure-OAuth accounts.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # RF-SEC-01: encrypted at rest via Fernet. Python-side access is
     # transparent (reads return plaintext; writes encrypt before INSERT).
     # The column is widened to 1024 to fit the Fernet envelope (~1.4x base64).
-    gitlab_access_token: Mapped[str] = mapped_column(EncryptedString(1024), nullable=False)
+    # Nullable: an email account has no GitLab token until it links GitLab.
+    gitlab_access_token: Mapped[str | None] = mapped_column(EncryptedString(1024), nullable=True)
     # GitLab OAuth access tokens live 2 h; the refresh token renews them so
     # actions taken on the reviewer's behalf (merge, mark ready) keep working.
     gitlab_refresh_token: Mapped[str | None] = mapped_column(EncryptedString(1024), nullable=True)

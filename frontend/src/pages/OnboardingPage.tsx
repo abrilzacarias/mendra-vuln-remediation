@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth } from "../auth/AuthProvider";
 import { onboardingApi, repositoriesApi, settingsApi } from "../api/endpoints";
 import type {
   GitLabAccessibleRepo,
@@ -43,15 +44,25 @@ const Shield = (
 
 export function OnboardingPage() {
   const { t } = useI18n();
+  const { logout } = useAuth();
+  const navigate = useNavigate();
   const [step, setStep] = useState<Step>("repo");
   const [repoId, setRepoId] = useState<string | null>(null);
   const index = STEPS.indexOf(step);
+
+  // "Salir" signs out rather than silently dropping into the dashboard with the
+  // current session — otherwise a freshly-created account that exits onboarding
+  // lands in the authenticated app and stale local state reads as the prior user.
+  async function exit() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
 
   return (
     <div className="ob">
       <header className="ob-head">
         <div className="ob-brand">{Shield}Mendra</div>
-        <Link className="btn gh sm" to="/dashboard">{t("onboarding.exit")}</Link>
+        <button type="button" className="btn gh sm" onClick={() => void exit()}>{t("onboarding.exit")}</button>
       </header>
 
       <main className="ob-main">
@@ -113,6 +124,47 @@ function ErrorNote({ message }: { message: string }) {
 // ── 1 · repository ──────────────────────────────────────────────────────────
 
 function RepoStep({ onDone }: { onDone: (repoId: string) => void }) {
+  const { user, loginWithGitLab } = useAuth();
+
+  // An email/password account that has not linked GitLab yet has no token to
+  // list or connect repos with — send it through the OAuth link flow first,
+  // returning here (/onboarding) once GitLab is attached to the account.
+  if (user != null && !user.has_gitlab) {
+    return <ConnectGitLabPanel onConnect={() => loginWithGitLab("/onboarding")} />;
+  }
+  return <RepoPicker onDone={onDone} />;
+}
+
+const GitLabTanuki = (
+  <svg width="18" height="18" viewBox="0 0 36 36" aria-hidden="true">
+    <path d="M35.6 15 32 3.9c-.3-.9-1.6-.9-1.9 0L26.6 15H9.4L5.8 3.9c-.3-.9-1.6-.9-1.9 0L.4 15c-.3.9 0 1.8.7 2.3L18 32l17-14.7c.7-.5 1-1.5.6-2.3Z" fill="#FC6D26" />
+  </svg>
+);
+
+function ConnectGitLabPanel({ onConnect }: { onConnect: () => void }) {
+  const { t } = useI18n();
+  const [params] = useSearchParams();
+  const alreadyLinked = params.get("gitlab_error") === "already_linked";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 440 }}>
+      <h3 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{t("onboarding.repo.connectTitle")}</h3>
+      <p className="mu" style={{ margin: 0, lineHeight: 1.6 }}>{t("onboarding.repo.connectLead")}</p>
+      {alreadyLinked && <ErrorNote message={t("onboarding.repo.alreadyLinkedError")} />}
+      <button
+        type="button"
+        className="btn ok"
+        onClick={onConnect}
+        style={{ gap: 10, height: 44, fontSize: 14.5, alignSelf: "flex-start" }}
+      >
+        {GitLabTanuki}
+        {t("onboarding.repo.connectButton")}
+      </button>
+    </div>
+  );
+}
+
+function RepoPicker({ onDone }: { onDone: (repoId: string) => void }) {
   const { t, rel } = useI18n();
   const repoState = useRepos();
   const { reload, select } = repoState;

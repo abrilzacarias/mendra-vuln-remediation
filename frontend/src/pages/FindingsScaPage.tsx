@@ -4,6 +4,8 @@ import { findingsApi } from "../api/endpoints";
 import type { FindingListItem, FindingListResponse } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
+import { FindingsReport } from "../reports/FindingsReport";
 import { patchStateLabel, patchStateTag } from "../patchState";
 
 const SEV_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
@@ -18,10 +20,13 @@ type PackageGroup = {
 
 export function FindingsScaPage() {
   const { t } = useI18n();
+  const repos = useRepos();
+  const repoName = repos.status === "ready" ? repos.selected?.name ?? null : null;
   const [search, setSearch] = useState("");
   const [severity, setSeverity] = useState<string | null>(null);
   const [grouped, setGrouped] = useState(true);
   const [page, setPage] = useState(1);
+  const [printing, setPrinting] = useState(false);
   const pageSize = 50;
 
   const { status, data, error, reload } = useAsync<FindingListResponse>(
@@ -46,7 +51,14 @@ export function FindingsScaPage() {
           </div>
           <h1 style={{ marginTop: 2 }}>{t("findings.sca.title")}</h1>
         </div>
+        <button type="button" className="btn sm" disabled={status !== "ok"} onClick={() => setPrinting(true)}>
+          {t("report.export")}
+        </button>
       </div>
+
+      {printing && (
+        <FindingsReport engine="SCA" filters={{ severity, search }} repoName={repoName} onClose={() => setPrinting(false)} />
+      )}
 
       <section aria-label="Filters" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
         <label className="search">

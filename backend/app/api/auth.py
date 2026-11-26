@@ -15,6 +15,7 @@ self-hosted dev tool; swap to Redis-backed sessions for prod if needed.
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timezone
 from urllib.parse import urlencode
@@ -23,27 +24,70 @@ import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.gitlab_oauth import store_tokens
 from app.core.database import get_db
+from app.core.passwords import hash_password, verify_password
 from app.models.user import User
 
 log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
+# Deliberately loose: a syntactic sanity check, not RFC 5322. The real proof an
+# address exists is delivery, which a self-hosted dev tool does not attempt.
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_MIN_PASSWORD_LEN = 8
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str | None = None
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+def _user_payload(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "name": user.name,
+        "avatar_url": user.avatar_url,
+        # Drives the onboarding flow: a freshly registered email account has no
+        # GitLab token yet, so the UI shows a "Connect GitLab" step first.
+        "has_gitlab": user.gitlab_user_id is not None,
+    }
+
+
+def _safe_next(raw: str) -> str:
+    """Whitelist a post-login redirect to a relative in-app path. Rejects
+    absolute/protocol-relative URLs so the OAuth round-trip can't be turned
+    into an open redirect."""
+    if raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    return ""
+
 
 # ── endpoints ──────────────────────────────────────────────────────────────
 
 
 @router.get("/gitlab/login")
-def gitlab_login(request: Request):
+def gitlab_login(request: Request, next: str = ""):
     if not settings.gitlab_oauth_client_id:
         raise HTTPException(500, "GitLab OAuth not configured (set GITLAB_OAUTH_CLIENT_ID)")
     state = secrets.token_urlsafe(32)
     request.session["oauth_state"] = state
+    # `next` lets the onboarding "Connect GitLab" button return the user to
+    # /onboarding after linking instead of the default post-login landing.
+    request.session["post_login_redirect"] = _safe_next(next)
     params = {
         "client_id": settings.gitlab_oauth_client_id,
         "redirect_uri": settings.oauth_redirect_uri,
@@ -100,9 +144,32 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
         raise HTTPException(502, f"GitLab /user call failed: {me.status_code}")
     profile = me.json()
 
-    user = db.query(User).filter_by(gitlab_user_id=profile["id"]).first()
     now = datetime.now(timezone.utc)
-    if user:
+    existing = db.query(User).filter_by(gitlab_user_id=profile["id"]).first()
+    session_user_id = request.session.get("user_id")
+    current = db.get(User, session_user_id) if session_user_id else None
+    post_login = request.session.pop("post_login_redirect", "") or ""
+
+    if current is not None and current.gitlab_user_id is None:
+        # Linking GitLab to an already-logged-in email/password account.
+        if existing is not None and existing.id != current.id:
+            # This GitLab identity is already attached to a different account;
+            # refuse to silently merge the two and bounce back with an error.
+            # The email session (current.id) is untouched, so the user stays
+            # logged in and can retry with a different GitLab account.
+            return RedirectResponse(
+                f"{settings.dashboard_url}/onboarding?gitlab_error=already_linked"
+            )
+        user = current
+        user.gitlab_user_id = profile["id"]
+        user.username = user.username or profile.get("username", "")
+        user.email = user.email or profile.get("email")
+        user.name = user.name or profile.get("name")
+        user.avatar_url = profile.get("avatar_url")
+        store_tokens(user, token_response)
+        user.last_login_at = now
+    elif existing is not None:
+        user = existing
         user.username = profile.get("username", user.username)
         user.email = profile.get("email")
         user.name = profile.get("name")
@@ -126,7 +193,51 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
 
     request.session["user_id"] = user.id
     log.info("oauth.login_ok", user_id=user.id, username=user.username)
-    return RedirectResponse(settings.dashboard_url)
+    return RedirectResponse(f"{settings.dashboard_url}{post_login}")
+
+
+@router.post("/register")
+def register(body: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    email_norm = body.email.strip().lower()
+    if not _EMAIL_RE.match(email_norm):
+        raise HTTPException(422, "Enter a valid email address")
+    if len(body.password) < _MIN_PASSWORD_LEN:
+        raise HTTPException(422, f"Password must be at least {_MIN_PASSWORD_LEN} characters")
+    if db.query(User).filter_by(email_normalized=email_norm).first():
+        raise HTTPException(409, "An account with this email already exists")
+
+    name = (body.name or "").strip() or None
+    user = User(
+        username=email_norm.split("@")[0][:100],
+        email=body.email.strip(),
+        email_normalized=email_norm,
+        password_hash=hash_password(body.password),
+        name=name,
+        last_login_at=datetime.now(timezone.utc),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    request.session["user_id"] = user.id
+    log.info("auth.register_ok", user_id=user.id)
+    return _user_payload(user)
+
+
+@router.post("/login")
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    email_norm = body.email.strip().lower()
+    user = db.query(User).filter_by(email_normalized=email_norm).first()
+    # Same error whether the account is missing or the password is wrong, so the
+    # endpoint does not reveal which emails are registered.
+    if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "Invalid email or password")
+
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    request.session["user_id"] = user.id
+    log.info("auth.login_ok", user_id=user.id)
+    return _user_payload(user)
 
 
 @router.post("/logout")
@@ -162,10 +273,4 @@ def optional_user(request: Request, db: Session = Depends(get_db)) -> User | Non
 # dependency at import time via introspection).
 @router.get("/me")
 def me(user: User = Depends(current_user)):
-    return {
-        "id": user.id,
-        "username": user.username,
-        "email": user.email,
-        "name": user.name,
-        "avatar_url": user.avatar_url,
-    }
+    return _user_payload(user)
