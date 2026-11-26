@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { metricsApi } from "../api/endpoints";
-import type { KpiValue, MetricsResponse } from "../api/types";
+import type { KpiValue, MetricsBreakdownRow, MetricsResponse } from "../api/types";
 import { useAsync } from "../api/useAsync";
 import { useI18n } from "../i18n";
 import { useRepos } from "../repos/RepoContext";
@@ -60,11 +60,15 @@ export function MetricsPage() {
         <>
           <GateFunnel kpis={data.kpis} />
 
+          <GaugeRow kpis={data.kpis} />
+
           <section className="kpis" aria-label="KPIs">
             {data.kpis
               .filter((k) => k.key === "median_detection_to_pr")
               .map((k) => <KpiCard key={k.key} k={k} />)}
           </section>
+
+          <EngineBars rows={data.breakdown} />
 
           <section className="card">
             <h2 style={{ marginBottom: 6 }}>{t("metrics.breakdown")}</h2>
@@ -170,6 +174,118 @@ function KpiCard({ k }: { k: KpiValue }) {
         ? <span className="tag t-no" style={{ alignSelf: "flex-start", fontSize: 11 }}>{t("metrics.pending")}</span>
         : counts && <span className="mu mono" style={{ fontSize: 11 }}>{counts}</span>}
     </div>
+  );
+}
+
+// Visual pass-rate summary of the three gate KPIs. Thresholds colour the arc so
+// a glance reads health without parsing numbers; "—" for metrics not yet computable.
+const GAUGE_KEYS = ["syntactic_valid", "rule_cleared_proxy_rate", "functional_adequate"] as const;
+
+function GaugeRow({ kpis }: { kpis: KpiValue[] }) {
+  const { t } = useI18n();
+  return (
+    <section className="card">
+      <h2 style={{ marginBottom: 4 }}>{t("metrics.passRatesTitle")}</h2>
+      <p className="mu" style={{ fontSize: 12.5, marginBottom: 16, maxWidth: 640 }}>{t("metrics.passRatesCaption")}</p>
+      <div className="gauges">
+        {GAUGE_KEYS.map((key) => {
+          const k = kpis.find((x) => x.key === key);
+          return (
+            <Gauge
+              key={key}
+              label={t(`metrics.kpis.${key}`)}
+              caption={k?.note || t(`metrics.kpis.caption_${key}`)}
+              value={k?.value ?? null}
+              numerator={k?.numerator ?? null}
+              denominator={k?.denominator ?? null}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Gauge({ label, caption, value, numerator, denominator }: {
+  label: string;
+  caption: string;
+  value: number | null;
+  numerator: number | null;
+  denominator: number | null;
+}) {
+  const { num } = useI18n();
+  const r = 52;
+  const circ = 2 * Math.PI * r;
+  const frac = value === null ? 0 : Math.max(0, Math.min(100, value)) / 100;
+  const color =
+    value === null ? "var(--border-strong)" : value >= 80 ? "var(--success)" : value >= 50 ? "var(--med)" : "var(--crit)";
+  return (
+    <div className="gauge">
+      <svg viewBox="0 0 120 120" className="gauge-svg" role="img" aria-label={`${label}: ${value === null ? "—" : `${value}%`}`}>
+        <circle cx="60" cy="60" r={r} className="gauge-track" />
+        <circle
+          cx="60"
+          cy="60"
+          r={r}
+          className="gauge-val"
+          stroke={color}
+          strokeDasharray={`${frac * circ} ${circ}`}
+          transform="rotate(-90 60 60)"
+        />
+        <text x="60" y="60" className="gauge-pct" textAnchor="middle" dominantBaseline="central">
+          {value === null ? "—" : `${num(value, { maximumFractionDigits: 0 })}%`}
+        </text>
+      </svg>
+      <span className="gauge-lab" title={caption} style={{ cursor: "help" }}>{label}</span>
+      {denominator ? <span className="gauge-sub mono">{numerator} / {denominator}</span> : null}
+    </div>
+  );
+}
+
+// Grouped horizontal bars comparing the gate pass rates across SAST and SCA —
+// the visual twin of the breakdown table below it.
+const ENGINE_METRICS: { key: keyof MetricsBreakdownRow; labelKey: string; color: string }[] = [
+  { key: "rule_cleared_proxy_pct", labelKey: "metrics.headerTp", color: "var(--accent)" },
+  { key: "syntactic_pct", labelKey: "metrics.headerSyntax", color: "var(--low)" },
+  { key: "functional_pct", labelKey: "metrics.headerFunctional", color: "var(--success)" },
+];
+
+function EngineBars({ rows }: { rows: MetricsBreakdownRow[] }) {
+  const { t, num } = useI18n();
+  if (rows.length === 0) return null;
+  return (
+    <section className="card">
+      <h2 style={{ marginBottom: 4 }}>{t("metrics.engineChartTitle")}</h2>
+      <p className="mu" style={{ fontSize: 12.5, marginBottom: 12, maxWidth: 640 }}>{t("metrics.engineChartCaption")}</p>
+      <div className="leg">
+        {ENGINE_METRICS.map((m) => (
+          <span key={m.key}><i style={{ background: m.color }} />{t(m.labelKey)}</span>
+        ))}
+      </div>
+      <div className="ebars">
+        {rows.map((row) => (
+          <div key={row.engine} className="ebar-group">
+            <div className="ebar-eng">
+              <span style={{ fontWeight: 500 }}>{row.engine}</span>
+              <span className="mu mono" style={{ fontSize: 11 }}>{t("metrics.engineSample", { n: row.sample_size ?? 0 })}</span>
+            </div>
+            <div className="ebar-rows">
+              {ENGINE_METRICS.map((m) => {
+                const v = (row[m.key] as number) ?? 0;
+                return (
+                  <div key={m.key} className="ebar">
+                    <span className="ebar-track">
+                      <i style={{ width: `${Math.max(0, Math.min(100, v))}%`, background: m.color }} />
+                    </span>
+                    <span className="ebar-val mono">{num(v, { maximumFractionDigits: 1 })}%</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

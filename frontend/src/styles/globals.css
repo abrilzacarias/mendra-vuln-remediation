@@ -645,6 +645,30 @@ a.row:hover { background: var(--surface); }
   .gates .ar { transform: rotate(90deg); justify-self: center; }
 }
 
+/* radial pass-rate gauges (metrics) */
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 18px; }
+.gauge { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+.gauge-svg { width: 116px; height: 116px; }
+.gauge-track { fill: none; stroke: var(--border); stroke-width: 10; }
+.gauge-val { fill: none; stroke-width: 10; stroke-linecap: round; transition: stroke-dasharray .6s ease; }
+.gauge-pct { fill: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 24px; font-weight: 600; }
+.gauge-lab { font-size: 12px; color: var(--muted); max-width: 160px; line-height: 1.35; }
+.gauge-sub { font-size: 11px; color: var(--muted); }
+
+/* grouped per-engine bar chart (metrics) */
+.ebars { display: flex; flex-direction: column; gap: 18px; }
+.ebar-group { display: grid; grid-template-columns: 120px 1fr; gap: 16px; align-items: center; }
+.ebar-eng { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.ebar-rows { display: flex; flex-direction: column; gap: 7px; }
+.ebar { display: flex; align-items: center; gap: 10px; }
+.ebar-track { flex: 1; height: 10px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.ebar-track > i { display: block; height: 100%; border-radius: 6px; transition: width .6s ease; }
+.ebar-val { font-size: 11.5px; color: var(--muted); min-width: 46px; text-align: right; }
+
+@media (max-width: 560px) {
+  .ebar-group { grid-template-columns: 1fr; gap: 6px; }
+}
+
 .tr {
   display: grid;
   gap: 10px;

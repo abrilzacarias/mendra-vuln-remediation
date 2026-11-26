@@ -185,14 +185,14 @@ const metrics: MetricsResponse = {
   sample_size: 43,
   note: "Precision proxy uses rule-cleared rate; true-positive labels pending Inc 6.",
   kpis: [
-    { key: "precision_proxy", label: "Rule-cleared rate (precision proxy)", value: 0.86, unit: "percent", numerator: 37, denominator: 43 },
-    { key: "syntactic_validity", label: "Syntactic validity", value: 0.95, unit: "percent", numerator: 41, denominator: 43 },
-    { key: "functional_validity", label: "Functional validity", value: 0.81, unit: "percent", numerator: 35, denominator: 43 },
-    { key: "median_time", label: "Median detection → PR", value: 182, unit: "seconds" },
+    { key: "rule_cleared_proxy_rate", label: "Rule-cleared rate (precision proxy)", value: 86.0, unit: "percent", numerator: 37, denominator: 43 },
+    { key: "syntactic_valid", label: "Syntactic validity", value: 95.3, unit: "percent", numerator: 41, denominator: 43 },
+    { key: "functional_adequate", label: "Functional validity", value: 81.4, unit: "percent", numerator: 35, denominator: 43 },
+    { key: "median_detection_to_pr", label: "Median detection → PR", value: 182, unit: "seconds", numerator: 40, denominator: null },
   ],
   breakdown: [
-    { engine: "semgrep", rule_cleared_proxy_pct: 0.88, syntactic_pct: 0.96, functional_pct: 0.83, median_time_seconds: 165, sample_size: 28 },
-    { engine: "trivy", rule_cleared_proxy_pct: 0.82, syntactic_pct: 0.93, functional_pct: 0.78, median_time_seconds: 210, sample_size: 15 },
+    { engine: "SAST", rule_cleared_proxy_pct: 88.0, syntactic_pct: 96.0, functional_pct: 83.0, median_time_seconds: 165, sample_size: 28 },
+    { engine: "SCA", rule_cleared_proxy_pct: 82.0, syntactic_pct: 93.0, functional_pct: 78.0, median_time_seconds: 210, sample_size: 15 },
   ],
 };
 
