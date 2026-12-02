@@ -127,6 +127,7 @@ export type FindingDetail = FindingListItem & {
   repository_id: string;
   scan_run_id: string;
   branch: string | null;
+  target_branch: string | null;
   false_positive: boolean;
   code_snippet: string | null;
   code_snippet_start: number;

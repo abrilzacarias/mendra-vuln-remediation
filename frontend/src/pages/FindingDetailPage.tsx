@@ -112,7 +112,10 @@ export function FindingDetailPage() {
               <dt>{t("findingDetail.classFile")}</dt>
               <dd className="mono">{location}</dd>
               <dt>{t("findingDetail.classBranch")}</dt>
-              <dd className="mono">{data.branch ?? "—"}</dd>
+              <dd className="mono">
+                {data.branch ?? "—"}
+                {data.target_branch && <> <span className="mu">→</span> {data.target_branch}</>}
+              </dd>
               <dt>{t("findingDetail.classRule")}</dt>
               <dd className="mono" style={{ fontSize: 12 }}>{data.rule_id}</dd>
               {latest?.fixed_code && (<><dt>{t("findingDetail.classConfidence")}</dt><dd>{Math.round(latest.confidence * 100)}%</dd></>)}

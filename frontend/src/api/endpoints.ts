@@ -37,6 +37,7 @@ export const findingsApi = {
     owasp_category?: string;
     patch_state?: string;
     search?: string;
+    sort_by?: "severity" | "recent";
     false_positives?: boolean;
     page?: number;
     page_size?: number;

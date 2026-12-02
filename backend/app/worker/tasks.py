@@ -10,6 +10,8 @@ import git
 import structlog
 
 from app.core.config import settings
+from sqlalchemy.orm import Session
+
 from app.core.database import get_session
 from app.core.telemetry import discard_reason, log_event
 from app.engines import gitleaks as gitleaks_engine
@@ -159,9 +161,14 @@ def _persist_all(
     counts = {"semgrep": 0, "trivy": 0, "gitleaks": 0}
 
     with get_session() as session:
+        known = _load_open_findings(session, repository_id)
+        seen_fingerprints: set[str] = set()
+
         # Semgrep
         for raw in results.get("semgrep") or []:
             f = semgrep_engine.parse_finding(raw, scan_run_id, repository_id, repo_path=repo_path)
+            if _dedup_or_touch(session, f, known, seen_fingerprints):
+                continue
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -183,6 +190,8 @@ def _persist_all(
             f = trivy_engine.parse_finding(
                 vuln, scan_run_id, repository_id, dep.id, repo_root=repo_path,
             )
+            if _dedup_or_touch(session, f, known, seen_fingerprints):
+                continue
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -194,6 +203,8 @@ def _persist_all(
         # Gitleaks
         for raw in results.get("gitleaks") or []:
             f = gitleaks_engine.parse_finding(raw, scan_run_id, repository_id)
+            if _dedup_or_touch(session, f, known, seen_fingerprints):
+                continue
             session.add(f)
             session.flush()
             log_event(session, "finding", f.id, "finding_created", {
@@ -202,8 +213,70 @@ def _persist_all(
             })
             counts["gitleaks"] += 1
 
+        # Auto-resolve: open findings whose fingerprint was NOT seen in this
+        # scan are no longer present in the codebase — mark them resolved.
+        scan_run = session.get(ScanRun, scan_run_id)
+        if scan_run:
+            _auto_resolve_missing(session, repository_id, scan_run.branch, seen_fingerprints)
+
         session.commit()
     return counts
+
+
+def _load_open_findings(session: Session, repository_id: str) -> dict[str, Finding]:
+    """Map fingerprint → existing open Finding for this repo."""
+    rows = (
+        session.query(Finding)
+        .filter(
+            Finding.repository_id == repository_id,
+            Finding.fingerprint.isnot(None),
+            Finding.state.in_([FindingState.pending, FindingState.referred_to_review]),
+        )
+        .all()
+    )
+    return {f.fingerprint: f for f in rows}
+
+
+def _dedup_or_touch(
+    session: Session, finding: Finding,
+    known: dict[str, Finding], seen: set[str],
+) -> bool:
+    """If this fingerprint already has an open finding, touch its updated_at
+    and return True (skip creation). Also deduplicates within the same scan."""
+    if not finding.fingerprint:
+        return False
+    seen.add(finding.fingerprint)
+    existing = known.get(finding.fingerprint)
+    if existing:
+        existing.updated_at = datetime.now(timezone.utc)
+        log.info("finding.dedup_touched", fingerprint=finding.fingerprint,
+                 file=finding.file_path, rule=finding.rule_id)
+        return True
+    return False
+
+
+def _auto_resolve_missing(
+    session: Session, repository_id: str, branch: str, seen: set[str],
+) -> None:
+    """Resolve open findings on this branch whose fingerprint was not seen.
+    Only applies to findings created from scans of the same branch — a
+    feature-branch scan must not resolve findings from main."""
+    stale = (
+        session.query(Finding)
+        .join(ScanRun, Finding.scan_run_id == ScanRun.id)
+        .filter(
+            Finding.repository_id == repository_id,
+            Finding.fingerprint.isnot(None),
+            Finding.state.in_([FindingState.pending, FindingState.referred_to_review]),
+            ScanRun.branch == branch,
+            Finding.fingerprint.notin_(seen) if seen else True,
+        )
+        .all()
+    )
+    for f in stale:
+        f.state = FindingState.resolved
+        log.info("finding.auto_resolved", finding_id=f.id,
+                 fingerprint=f.fingerprint, branch=branch)
 
 
 # ── RF-LLM-01 remediation ────────────────────────────────────────────────────
@@ -1267,6 +1340,7 @@ def create_queued_scan_run(
     branch: str,
     triggered_by: str,
     received_at: datetime,
+    target_branch: str | None = None,
 ) -> str:
     """RF-WHK: create a `queued` ScanRun from inside the webhook handler.
 
@@ -1285,6 +1359,7 @@ def create_queued_scan_run(
         repository_id=repository_id,
         commit_sha=commit_sha,
         branch=branch,
+        target_branch=target_branch,
         triggered_by=triggered_by,
         status=ScanRunStatus.queued,
         received_at=received_at,

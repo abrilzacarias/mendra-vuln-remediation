@@ -47,6 +47,7 @@ def get_dashboard(
             Finding.repository_id == repo.id,
             Finding.state.in_([FindingState.pending, FindingState.referred_to_review]),
         )
+        .order_by(Finding.created_at.desc())
         .all()
     )
     severity_counts = _severity_counts(open_findings)
@@ -294,3 +295,5 @@ def _humanize_relative(when: datetime) -> str:
         return f"hace {seconds // 3600} h"
     days = seconds // 86400
     return "ayer" if days == 1 else f"hace {days} d"
+
+

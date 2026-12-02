@@ -113,6 +113,7 @@ class FindingDetail(FindingListItem):
     repository_id: str
     scan_run_id: str
     branch: str | None = None
+    target_branch: str | None = None
     false_positive: bool = False
     code_snippet: str | None = None  # text content of the affected file, if available
     code_snippet_start: int = 1

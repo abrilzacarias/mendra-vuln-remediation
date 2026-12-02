@@ -7,6 +7,7 @@ import { useI18n } from "../i18n";
 import { useRepos } from "../repos/RepoContext";
 import { FindingsReport } from "../reports/FindingsReport";
 import { patchStateLabel, patchStateTag } from "../patchState";
+import { Dropdown } from "../components/Dropdown";
 
 const SEV_RANK: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1, INFO: 0 };
 
@@ -17,13 +18,23 @@ type CweGroup = {
   worstSeverityKey: string;
 };
 
+type FileGroup = {
+  filePath: string;
+  findings: FindingListItem[];
+  worstSeverityKey: string;
+};
+
+type ViewMode = "cwe" | "file" | "flat";
+
 export function FindingsSastPage() {
   const { t } = useI18n();
   const repos = useRepos();
   const repoName = repos.status === "ready" ? repos.selected?.name ?? null : null;
+  const repoId = repos.status === "ready" ? repos.selected?.id ?? undefined : undefined;
   const [search, setSearch] = useState("");
   const [severity, setSeverity] = useState<string | null>(null);
-  const [grouped, setGrouped] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>("cwe");
+  const [sortBy, setSortBy] = useState<"severity" | "recent">("severity");
   const [page, setPage] = useState(1);
   const [printing, setPrinting] = useState(false);
   const pageSize = 50;
@@ -33,13 +44,16 @@ export function FindingsSastPage() {
       engine: "SAST",
       severity: severity ?? undefined,
       search: search || undefined,
+      sort_by: sortBy,
+      repository_id: repoId,
       page,
       page_size: pageSize,
     }),
-    [severity, search, page]
+    [severity, search, sortBy, repoId, page]
   );
 
-  const groups = useMemo<CweGroup[]>(() => data ? cweGroups(data.items) : [], [data]);
+  const cweGrouped = useMemo<CweGroup[]>(() => data ? cweGroups(data.items) : [], [data]);
+  const fileGrouped = useMemo<FileGroup[]>(() => data ? fileGroups(data.items) : [], [data]);
 
   return (
     <>
@@ -73,39 +87,38 @@ export function FindingsSastPage() {
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
           />
         </label>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }} role="group" aria-label={t("severity.severity")}>
-          {([
-            { k: "critical", c: "crit" },
-            { k: "high", c: "high" },
-            { k: "medium", c: "med" },
-            { k: "low", c: "low" },
-          ] as const).map((s) => {
-            const isActive = severity === s.k;
-            return (
-              <button
-                key={s.k}
-                type="button"
-                className="chip"
-                style={isActive ? { borderColor: "var(--accent)", background: "var(--accent-bg)" } : undefined}
-                onClick={() => { setSeverity(isActive ? null : s.k); setPage(1); }}
-              >
-                <span className={`sev ${s.c}`} style={{ border: 0, background: "none", padding: 0 }}>
-                  {t(`severity.${s.k}`)}
-                </span>
-              </button>
-            );
-          })}
-          {severity && (
-            <button type="button" className="btn gh sm" onClick={() => { setSeverity(null); setPage(1); }}>
-              {t("common.clear")}
-            </button>
-          )}
-        </div>
+
+        <Dropdown
+          ariaLabel={t("severity.severity")}
+          value={severity ?? ""}
+          onChange={(v) => { setSeverity(v || null); setPage(1); }}
+          options={[
+            { value: "", label: t("findings.sast.filterAllSeverities") },
+            { value: "critical", label: t("severity.critical") },
+            { value: "high", label: t("severity.high") },
+            { value: "medium", label: t("severity.medium") },
+            { value: "low", label: t("severity.low") },
+          ]}
+        />
+
+        <Dropdown
+          ariaLabel={t("findings.sast.sortLabel")}
+          value={sortBy}
+          onChange={(v) => { setSortBy(v as "severity" | "recent"); setPage(1); }}
+          options={[
+            { value: "severity", label: t("findings.sast.sortBySeverity") },
+            { value: "recent", label: t("findings.sast.sortByRecent") },
+          ]}
+        />
+
         <div className="seg" role="group" aria-label="View">
-          <button type="button" className={grouped ? "on" : ""} aria-pressed={grouped} onClick={() => setGrouped(true)}>
+          <button type="button" className={viewMode === "cwe" ? "on" : ""} aria-pressed={viewMode === "cwe"} onClick={() => setViewMode("cwe")}>
             {t("findings.sast.byCwe")}
           </button>
-          <button type="button" className={!grouped ? "on" : ""} aria-pressed={!grouped} onClick={() => setGrouped(false)}>
+          <button type="button" className={viewMode === "file" ? "on" : ""} aria-pressed={viewMode === "file"} onClick={() => setViewMode("file")}>
+            {t("findings.sast.byFile")}
+          </button>
+          <button type="button" className={viewMode === "flat" ? "on" : ""} aria-pressed={viewMode === "flat"} onClick={() => setViewMode("flat")}>
             {t("findings.sast.byFinding")}
           </button>
         </div>
@@ -128,7 +141,9 @@ export function FindingsSastPage() {
       )}
 
       {status === "ok" && data && data.items.length > 0 && (
-        grouped ? <GroupedView groups={groups} /> : <FlatView items={data.items} />
+        viewMode === "cwe" ? <CweGroupedView groups={cweGrouped} /> :
+        viewMode === "file" ? <FileGroupedView groups={fileGrouped} /> :
+        <FlatView items={data.items} />
       )}
 
       {status === "ok" && data && data.total > pageSize && (
@@ -154,20 +169,24 @@ export function FindingsSastPage() {
   );
 }
 
-const GROUP_COLUMNS = "220px 1fr 90px 90px";
-const FLAT_COLUMNS = "110px 200px minmax(0, 1fr) 150px 90px";
+const CWE_COLUMNS = "200px 1fr 80px 50px 150px";
+const FILE_COLUMNS = "1fr 80px 50px 150px";
+const FLAT_COLUMNS = "100px 180px minmax(0, 1fr) 140px 150px";
 
-function GroupedView({ groups }: { groups: CweGroup[] }) {
+/* ── CWE grouped view ─────────────────────────────────────────────── */
+
+function CweGroupedView({ groups }: { groups: CweGroup[] }) {
   const { t } = useI18n();
   return (
     <section className="card ftable">
       <div className="scroll">
         <div style={{ minWidth: 820 }}>
-          <div className="frow h" style={{ gridTemplateColumns: GROUP_COLUMNS }}>
+          <div className="frow h" style={{ gridTemplateColumns: CWE_COLUMNS }}>
             <span>{t("findings.sast.headerCwe")}</span>
             <span>{t("findings.sast.headerRules")}</span>
             <span>{t("findings.sca.headerWorst")}</span>
             <span>{t("findings.sca.headerCount")}</span>
+            <span>{t("findings.sca.headerDetected")}</span>
           </div>
           {groups.map((g) => <CweRow key={g.cwe} group={g} />)}
         </div>
@@ -177,7 +196,7 @@ function GroupedView({ groups }: { groups: CweGroup[] }) {
 }
 
 function CweRow({ group }: { group: CweGroup }) {
-  const { t, rel } = useI18n();
+  const { t, dateTime } = useI18n();
   const [open, setOpen] = useState(false);
   const sevClass = sevToClass(group.worstSeverityKey);
   return (
@@ -186,7 +205,7 @@ function CweRow({ group }: { group: CweGroup }) {
         type="button"
         className="frow"
         style={{
-          gridTemplateColumns: GROUP_COLUMNS,
+          gridTemplateColumns: CWE_COLUMNS,
           background: open ? "var(--surface)" : "transparent",
           border: 0,
           borderBottom: "1px solid var(--row-border)",
@@ -216,41 +235,106 @@ function CweRow({ group }: { group: CweGroup }) {
         </span>
         <span><span className={`sev ${sevClass}`}>{t(`severity.${group.worstSeverityKey.toLowerCase()}`)}</span></span>
         <span className="mono">{group.findings.length}</span>
+        <span className="mu">{dateTime(latestDate(group.findings))}</span>
       </button>
-      {open && (
-        <div style={{ background: "var(--panel-2)", padding: "8px 18px 12px" }}>
-          {group.findings.map((f) => {
-            const fsevKey = f.severity.toLowerCase();
-            return (
-              <Link
-                key={f.id}
-                to={`/hallazgos/${f.id}`}
-                className="row"
-                style={{ gridTemplateColumns: "90px 1fr 110px 80px", textDecoration: "none" }}
-              >
-                <span><span className={`sev ${sevToClass(f.severity)}`}>{t(`severity.${fsevKey}`)}</span></span>
-                <span style={{ minWidth: 0 }}>
-                  <span style={{ fontSize: 12.5 }}>{f.message}</span>
-                  <br />
-                  <span className="mono mu" style={{ fontSize: 12 }}>{location(f)}</span>
-                </span>
-                <span>
-                  <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>
-                    {patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate, skipReason: f.remediation_skip_reason })}
-                  </span>
-                </span>
-                <span className="mu">{rel(f.created_at)}</span>
-              </Link>
-            );
-          })}
-        </div>
-      )}
+      {open && <FindingSubRows findings={group.findings} />}
     </>
   );
 }
 
+/* ── File grouped view ─────────────────────────────────────────────── */
+
+function FileGroupedView({ groups }: { groups: FileGroup[] }) {
+  const { t } = useI18n();
+  return (
+    <section className="card ftable">
+      <div className="scroll">
+        <div style={{ minWidth: 700 }}>
+          <div className="frow h" style={{ gridTemplateColumns: FILE_COLUMNS }}>
+            <span>{t("findings.sast.headerFile")}</span>
+            <span>{t("findings.sca.headerWorst")}</span>
+            <span>{t("findings.sca.headerCount")}</span>
+            <span>{t("findings.sca.headerDetected")}</span>
+          </div>
+          {groups.map((g) => <FileRow key={g.filePath} group={g} />)}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function FileRow({ group }: { group: FileGroup }) {
+  const { t, dateTime } = useI18n();
+  const [open, setOpen] = useState(false);
+  const sevClass = sevToClass(group.worstSeverityKey);
+  return (
+    <>
+      <button
+        type="button"
+        className="frow"
+        style={{
+          gridTemplateColumns: FILE_COLUMNS,
+          background: open ? "var(--surface)" : "transparent",
+          border: 0,
+          borderBottom: "1px solid var(--row-border)",
+          width: "100%",
+          color: "inherit",
+          cursor: "pointer",
+          textAlign: "left",
+          font: "inherit",
+          padding: "12px 18px",
+        }}
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+      >
+        <span className="mono" style={{ fontWeight: 500, fontSize: 13 }}>{group.filePath}</span>
+        <span><span className={`sev ${sevClass}`}>{t(`severity.${group.worstSeverityKey.toLowerCase()}`)}</span></span>
+        <span className="mono">{group.findings.length}</span>
+        <span className="mu">{dateTime(latestDate(group.findings))}</span>
+      </button>
+      {open && <FindingSubRows findings={group.findings} />}
+    </>
+  );
+}
+
+/* ── Shared sub-rows for grouped views ────────────────────────────── */
+
+function FindingSubRows({ findings }: { findings: FindingListItem[] }) {
+  const { t, dateTime } = useI18n();
+  return (
+    <div style={{ background: "var(--panel-2)", padding: "8px 18px 12px" }}>
+      {findings.map((f) => {
+        const fsevKey = f.severity.toLowerCase();
+        return (
+          <Link
+            key={f.id}
+            to={`/hallazgos/${f.id}`}
+            className="row"
+            style={{ gridTemplateColumns: "90px 1fr 110px 80px", textDecoration: "none" }}
+          >
+            <span><span className={`sev ${sevToClass(f.severity)}`}>{t(`severity.${fsevKey}`)}</span></span>
+            <span style={{ minWidth: 0 }}>
+              <span style={{ fontSize: 12.5 }}>{f.message}</span>
+              <br />
+              <span className="mono mu" style={{ fontSize: 12 }}>{location(f)}</span>
+            </span>
+            <span>
+              <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>
+                {patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate, skipReason: f.remediation_skip_reason })}
+              </span>
+            </span>
+            <span className="mu">{dateTime(f.created_at)}</span>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── Flat view ─────────────────────────────────────────────────────── */
+
 function FlatView({ items }: { items: FindingListItem[] }) {
-  const { t, rel } = useI18n();
+  const { t, dateTime } = useI18n();
   return (
     <section className="card ftable">
       <div className="scroll">
@@ -285,7 +369,7 @@ function FlatView({ items }: { items: FindingListItem[] }) {
                   {patchStateLabel(f.patch.state, t, { mrIid: f.patch.mr_iid, draft: f.patch.draft, duplicate: f.patch.duplicate })}
                 </span>
               </span>
-              <span className="mu">{rel(f.created_at)}</span>
+              <span className="mu">{dateTime(f.created_at)}</span>
             </Link>
           ))}
         </div>
@@ -293,6 +377,8 @@ function FlatView({ items }: { items: FindingListItem[] }) {
     </section>
   );
 }
+
+/* ── Helpers ───────────────────────────────────────────────────────── */
 
 function sevToClass(severity: string): string {
   const k = severity.toLowerCase();
@@ -305,6 +391,10 @@ function location(f: FindingListItem): string {
 
 function uniqueRules(findings: FindingListItem[]): string[] {
   return [...new Set(findings.map((f) => f.rule_id))];
+}
+
+function latestDate(findings: FindingListItem[]): string {
+  return findings.reduce((a, b) => (a.created_at > b.created_at ? a : b)).created_at;
 }
 
 function cweGroups(items: FindingListItem[]): CweGroup[] {
@@ -320,6 +410,23 @@ function cweGroups(items: FindingListItem[]): CweGroup[] {
       }
     } else {
       map.set(key, { cwe: key, cweName: f.cwe_name, findings: [f], worstSeverityKey: f.severity });
+    }
+  }
+  return [...map.values()].sort((a, b) => (SEV_RANK[b.worstSeverityKey] ?? 0) - (SEV_RANK[a.worstSeverityKey] ?? 0));
+}
+
+function fileGroups(items: FindingListItem[]): FileGroup[] {
+  const map = new Map<string, FileGroup>();
+  for (const f of items) {
+    const key = f.file_path;
+    const g = map.get(key);
+    if (g) {
+      g.findings.push(f);
+      if ((SEV_RANK[f.severity] ?? 0) > (SEV_RANK[g.worstSeverityKey] ?? 0)) {
+        g.worstSeverityKey = f.severity;
+      }
+    } else {
+      map.set(key, { filePath: key, findings: [f], worstSeverityKey: f.severity });
     }
   }
   return [...map.values()].sort((a, b) => (SEV_RANK[b.worstSeverityKey] ?? 0) - (SEV_RANK[a.worstSeverityKey] ?? 0));

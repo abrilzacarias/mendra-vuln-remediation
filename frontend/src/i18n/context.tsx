@@ -20,6 +20,8 @@ type I18nValue = {
   rel: (iso: string | null | undefined) => string;
   /** Short date, e.g. "15 Oct" / "15 oct" */
   shortDate: (iso: string | null | undefined) => string;
+  /** Date + time, e.g. "30 nov 14:22" */
+  dateTime: (iso: string | null | undefined) => string;
   /** Format a number with locale-aware thousands separator */
   num: (n: number, opts?: Intl.NumberFormatOptions) => string;
 };
@@ -80,10 +82,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const dateFmt = new Intl.DateTimeFormat(bcp47, { day: "numeric", month: "short" });
     const shortDate = (iso: string | null | undefined) => (iso ? dateFmt.format(new Date(iso)) : "—");
 
+    const dateTimeFmt = new Intl.DateTimeFormat(bcp47, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+    const dateTime = (iso: string | null | undefined) => (iso ? dateTimeFmt.format(new Date(iso)) : "—");
+
     const num = (n: number, opts?: Intl.NumberFormatOptions) =>
       new Intl.NumberFormat(bcp47, opts).format(n);
 
-    return { locale, setLocale, t, plural, rel, shortDate, num };
+    return { locale, setLocale, t, plural, rel, shortDate, dateTime, num };
   }, [locale, setLocale]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

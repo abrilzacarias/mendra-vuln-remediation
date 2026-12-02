@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, object_session
 
 from app.api.auth import current_user
@@ -63,6 +63,7 @@ def list_findings(
     owasp_category: str | None = Query(None, description="A01..A10 or A00"),
     patch_state: str | None = Query(None, description="none|proposed|validated|published"),
     search: str | None = None,
+    sort_by: str = Query("severity", description="severity|recent"),
     false_positives: bool = Query(False, description="list findings ruled false positive instead of open ones"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -99,11 +100,11 @@ def list_findings(
             )
         )
 
-    # Order by severity (critical first) then recency
-    q = q.order_by(
-        Finding.severity.asc(),  # enum sort places CRITICAL before HIGH alphabetically; adjust below
-        Finding.created_at.desc(),
-    )
+
+    if sort_by == "recent":
+        q = q.order_by(Finding.created_at.desc())
+    else:
+        q = q.order_by(Finding.severity.asc(), Finding.created_at.desc())
 
     # OWASP category filter is applied before pagination; it needs the python-level
     # classifier so we can't push it into SQL cleanly.
@@ -225,6 +226,7 @@ def get_finding(
         repository_id=f.repository_id,
         scan_run_id=f.scan_run_id,
         branch=f.scan_run.branch if f.scan_run else None,
+        target_branch=f.scan_run.target_branch if f.scan_run else None,
         false_positive=f.state == FindingState.false_positive,
         code_snippet=None,  # not persisted; worker reads from a tmpdir that is cleaned
         code_snippet_start=max(1, f.start_line - 4),

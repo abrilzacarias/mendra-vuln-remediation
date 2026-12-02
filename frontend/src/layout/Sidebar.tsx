@@ -6,6 +6,7 @@ import { useAsync } from "../api/useAsync";
 import { useAuth } from "../auth/AuthProvider";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useI18n } from "../i18n";
+import { useRepos } from "../repos/RepoContext";
 import { RepoSwitcher } from "./RepoSwitcher";
 
 const SHIELD = (
@@ -52,7 +53,9 @@ const LogoutIcon = (
 export function Sidebar() {
   const { t } = useI18n();
   const { user, logout } = useAuth();
-  const { data } = useAsync<DashboardSummary>(() => dashboardApi.summary(), []);
+  const repos = useRepos();
+  const repoId = repos.status === "ready" ? repos.selected?.id ?? undefined : undefined;
+  const { data } = useAsync<DashboardSummary>(() => dashboardApi.summary(repoId), [repoId]);
   const [confirm, dialog] = useConfirm();
   const [collapsed, setCollapsed] = useState<boolean>(
     () => localStorage.getItem("mendra-sidebar-collapsed") === "1",
@@ -182,7 +185,8 @@ function ThemeToggle({ collapsed }: { collapsed: boolean }) {
     setTheme(next);
   }
 
-  const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  const { t } = useI18n();
+  const label = theme === "dark" ? t("nav.switchToLight") : t("nav.switchToDark");
 
   return (
     <button
@@ -205,7 +209,7 @@ function ThemeToggle({ collapsed }: { collapsed: boolean }) {
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
         </svg>
       )}
-      <span className="side-label" style={{ fontSize: 12 }}>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+      <span className="side-label" style={{ fontSize: 12 }}>{theme === "dark" ? t("nav.lightMode") : t("nav.darkMode")}</span>
     </button>
   );
 }

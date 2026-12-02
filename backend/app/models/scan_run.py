@@ -34,6 +34,7 @@ class ScanRun(Base, TimestampMixin):
     repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id"), nullable=False)
     commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
     branch: Mapped[str] = mapped_column(String(255), nullable=False)
+    target_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     triggered_by: Mapped[str] = mapped_column(String(50), default="manual")
     status: Mapped[ScanRunStatus] = mapped_column(
         SAEnum(ScanRunStatus, native_enum=False), default=ScanRunStatus.running

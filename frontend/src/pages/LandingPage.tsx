@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useI18n, type Locale } from "../i18n";
 
@@ -202,6 +202,9 @@ export function LandingPage() {
   const { t, locale, setLocale } = useI18n();
   const { status } = useAuth();
   const authed = status === "authenticated";
+
+  if (authed) return <Navigate to="/dashboard" replace />;
+
   const rootRef = useRef<HTMLDivElement>(null);
   const reduce = usePrefersReducedMotion();
 

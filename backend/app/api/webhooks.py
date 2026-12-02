@@ -94,6 +94,7 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
     last_commit = attrs.get("last_commit") or {}
     commit_sha = last_commit.get("id")
     source_branch = attrs.get("source_branch")
+    target_branch = attrs.get("target_branch")
     mr_iid = attrs.get("iid")
     if not (commit_sha and source_branch and mr_iid):
         raise HTTPException(status_code=400, detail="Incomplete merge_request payload")
@@ -118,6 +119,7 @@ def _handle_merge_request(repo: Repository, project: dict, payload: dict, db: Se
         db, repo, commit_sha, source_branch,
         triggered_by="webhook_merge_request",
         received_at=received_at,
+        target_branch=target_branch,
         mr_context={
             "gitlab_project_id": project.get("id"),
             "merge_request_iid": mr_iid,
@@ -198,6 +200,7 @@ def _enqueue_scan(
     branch: str,
     triggered_by: str,
     received_at: datetime,
+    target_branch: str | None = None,
     mr_context: dict | None = None,
 ) -> str | None:
     """Create a `queued` ScanRun and enqueue the Celery task.
@@ -215,6 +218,7 @@ def _enqueue_scan(
             repository_id=repo.id,
             commit_sha=commit_sha,
             branch=branch,
+            target_branch=target_branch,
             triggered_by=triggered_by,
             received_at=received_at,
         )

@@ -193,7 +193,7 @@ def gitlab_callback(request: Request, code: str = "", state: str = "", db: Sessi
 
     request.session["user_id"] = user.id
     log.info("oauth.login_ok", user_id=user.id, username=user.username)
-    return RedirectResponse(f"{settings.dashboard_url}{post_login}")
+    return RedirectResponse(f"{settings.dashboard_url}{post_login or '/dashboard'}")
 
 
 @router.post("/register")

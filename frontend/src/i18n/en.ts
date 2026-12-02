@@ -33,6 +33,10 @@ export const en = {
     falsePositives: "False positives",
     expand: "Expand sidebar",
     collapse: "Collapse sidebar",
+    lightMode: "Light mode",
+    darkMode: "Dark mode",
+    switchToLight: "Switch to light mode",
+    switchToDark: "Switch to dark mode",
   },
 
   severity: {
@@ -116,9 +120,17 @@ export const en = {
       search: "Search CWE, rule, message, or file…",
       searchEmpty: "No findings match your filters.",
       byCwe: "By CWE",
+      byFile: "By file",
       byFinding: "By finding",
+      filterAllSeverities: "All severities",
+      sortLabel: "Sort by",
+      sortBySeverity: "Sort: Severity",
+      sortByRecent: "Sort: Recent first",
+      sortSeverity: "Severity",
+      sortRecent: "Detection",
       headerCwe: "CWE",
       headerRules: "Rules",
+      headerFile: "File",
       headerFinding: "Finding",
     },
     sca: {

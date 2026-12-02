@@ -22,6 +22,7 @@ export function FindingsScaPage() {
   const { t } = useI18n();
   const repos = useRepos();
   const repoName = repos.status === "ready" ? repos.selected?.name ?? null : null;
+  const repoId = repos.status === "ready" ? repos.selected?.id ?? undefined : undefined;
   const [search, setSearch] = useState("");
   const [severity, setSeverity] = useState<string | null>(null);
   const [grouped, setGrouped] = useState(true);
@@ -34,10 +35,11 @@ export function FindingsScaPage() {
       engine: "SCA",
       severity: severity ?? undefined,
       search: search || undefined,
+      repository_id: repoId,
       page,
       page_size: pageSize,
     }),
-    [severity, search, page]
+    [severity, search, repoId, page]
   );
 
   const groups = useMemo<PackageGroup[]>(() => data ? packageGroups(data.items) : [], [data]);
