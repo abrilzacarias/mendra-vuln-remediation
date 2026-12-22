@@ -169,8 +169,8 @@ export function FindingsSastPage() {
   );
 }
 
-const CWE_COLUMNS = "200px 1fr 80px 50px 150px";
-const FILE_COLUMNS = "1fr 80px 50px 150px";
+const CWE_COLUMNS = "200px 1fr 80px 50px 120px 150px";
+const FILE_COLUMNS = "1fr 80px 50px 120px 150px";
 const FLAT_COLUMNS = "100px 180px minmax(0, 1fr) 140px 150px";
 
 /* ── CWE grouped view ─────────────────────────────────────────────── */
@@ -180,12 +180,13 @@ function CweGroupedView({ groups }: { groups: CweGroup[] }) {
   return (
     <section className="card ftable">
       <div className="scroll">
-        <div style={{ minWidth: 820 }}>
+        <div style={{ minWidth: 940 }}>
           <div className="frow h" style={{ gridTemplateColumns: CWE_COLUMNS }}>
             <span>{t("findings.sast.headerCwe")}</span>
             <span>{t("findings.sast.headerRules")}</span>
             <span>{t("findings.sca.headerWorst")}</span>
             <span>{t("findings.sca.headerCount")}</span>
+            <span>{t("findings.sca.headerState")}</span>
             <span>{t("findings.sca.headerDetected")}</span>
           </div>
           {groups.map((g) => <CweRow key={g.cwe} group={g} />)}
@@ -235,6 +236,7 @@ function CweRow({ group }: { group: CweGroup }) {
         </span>
         <span><span className={`sev ${sevClass}`}>{t(`severity.${group.worstSeverityKey.toLowerCase()}`)}</span></span>
         <span className="mono">{group.findings.length}</span>
+        <GroupState findings={group.findings} />
         <span className="mu">{dateTime(latestDate(group.findings))}</span>
       </button>
       {open && <FindingSubRows findings={group.findings} />}
@@ -249,11 +251,12 @@ function FileGroupedView({ groups }: { groups: FileGroup[] }) {
   return (
     <section className="card ftable">
       <div className="scroll">
-        <div style={{ minWidth: 700 }}>
+        <div style={{ minWidth: 820 }}>
           <div className="frow h" style={{ gridTemplateColumns: FILE_COLUMNS }}>
             <span>{t("findings.sast.headerFile")}</span>
             <span>{t("findings.sca.headerWorst")}</span>
             <span>{t("findings.sca.headerCount")}</span>
+            <span>{t("findings.sca.headerState")}</span>
             <span>{t("findings.sca.headerDetected")}</span>
           </div>
           {groups.map((g) => <FileRow key={g.filePath} group={g} />)}
@@ -290,6 +293,7 @@ function FileRow({ group }: { group: FileGroup }) {
         <span className="mono" style={{ fontWeight: 500, fontSize: 13 }}>{group.filePath}</span>
         <span><span className={`sev ${sevClass}`}>{t(`severity.${group.worstSeverityKey.toLowerCase()}`)}</span></span>
         <span className="mono">{group.findings.length}</span>
+        <GroupState findings={group.findings} />
         <span className="mu">{dateTime(latestDate(group.findings))}</span>
       </button>
       {open && <FindingSubRows findings={group.findings} />}
@@ -328,6 +332,35 @@ function FindingSubRows({ findings }: { findings: FindingListItem[] }) {
         );
       })}
     </div>
+  );
+}
+
+/* ── Group remediation state ──────────────────────────────────────── */
+
+// A group holds findings in mixed patch states; it surfaces the most
+// review-worthy one (needs_review > open PR > ready > …) so a reviewer sees
+// where action is pending without expanding the row.
+const PATCH_STATE_PRIORITY: Record<string, number> = {
+  needs_review: 8, published: 7, validated: 6, proposed: 5,
+  merged: 4, closed: 3, rejected: 2, discarded: 2, none: 1,
+};
+
+function GroupState({ findings }: { findings: FindingListItem[] }) {
+  const { t } = useI18n();
+  const f = findings.reduce((best, cur) =>
+    (PATCH_STATE_PRIORITY[cur.patch.state] ?? 0) > (PATCH_STATE_PRIORITY[best.patch.state] ?? 0) ? cur : best
+  );
+  return (
+    <span>
+      <span className={patchStateTag(f.patch.state, { draft: f.patch.draft, duplicate: f.patch.duplicate })}>
+        {patchStateLabel(f.patch.state, t, {
+          mrIid: f.patch.mr_iid,
+          draft: f.patch.draft,
+          duplicate: f.patch.duplicate,
+          skipReason: f.remediation_skip_reason,
+        })}
+      </span>
+    </span>
   );
 }
 
