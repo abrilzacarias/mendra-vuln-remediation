@@ -84,5 +84,10 @@ class Settings(BaseSettings):
     #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     token_encryption_key: str = ""
 
+    # Static token for MCP server auth (X-MCP-Token header). When empty the
+    # MCP path is disabled. Set to a long random string in production:
+    #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+    mcp_api_token: str = ""
+
 
 settings = Settings()

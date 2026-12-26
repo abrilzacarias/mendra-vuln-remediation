@@ -250,7 +250,21 @@ def logout(request: Request):
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
-    """Dependency that returns the authenticated user, 401 if no session."""
+    """Dependency that returns the authenticated user, 401 if no session.
+
+    Also accepts an X-MCP-Token header for the MCP server integration. When
+    the token matches settings.mcp_api_token the first registered user is
+    returned as the service identity with full access (is_mcp_service=True).
+    """
+    mcp_token = request.headers.get("X-MCP-Token", "")
+    if mcp_token and settings.mcp_api_token and mcp_token == settings.mcp_api_token:
+        user = db.query(User).first()
+        if user is None:
+            raise HTTPException(503, "No users registered; complete onboarding before using the MCP")
+        # RF-MCP-01: service flag lets assert_repo_access skip GitLab token calls.
+        user.is_mcp_service = True  # type: ignore[attr-defined]
+        return user
+
     user_id = request.session.get("user_id")
     if not user_id:
         raise HTTPException(status_code=401, detail="Not authenticated")

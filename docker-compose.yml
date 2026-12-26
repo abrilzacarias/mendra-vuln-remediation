@@ -66,6 +66,17 @@ services:
     env_file:
       - .env
 
+  mcp:
+    build: ./mcp
+    ports:
+      - "3001:3001"
+    depends_on:
+      - app
+    environment:
+      MENDRA_API_URL: http://app:8000
+      MCP_API_TOKEN: ${MCP_API_TOKEN:-}
+      MCP_PORT: 3001
+
   gitlab:
     image: gitlab/gitlab-ce:latest
     hostname: gitlab

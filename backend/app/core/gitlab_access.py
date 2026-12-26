@@ -70,7 +70,12 @@ def assert_repo_access(user: User, repo: Repository, db: Session, min_level: int
     RF-AUT-01: denied access is recorded in the event log before raising.
     A repo with no GitLab project link was created out-of-band and carries no
     inherited authority to check, so we do not block — GitLab is not in the loop.
+
+    RF-MCP-01: MCP service users bypass GitLab token calls and are granted
+    OWNER level implicitly — the MCP token already authenticates the operator.
     """
+    if getattr(user, "is_mcp_service", False):
+        return OWNER
     if repo.gitlab_project_id is None:
         return OWNER
     level = gitlab_access_level(user, repo.gitlab_project_id, db)
